@@ -317,13 +317,19 @@ export default function Home() {
         }
         const result = await syncPhotoAuditOutbox(userId);
         setPendingCount(result.pending);
-        if (result.sent > 0) setNotice({ tone: "ok", text: `${result.sent} acquisizion${result.sent === 1 ? "e sincronizzata" : "i sincronizzate"}.` });
+        if (result.sent > 0) {
+          setNotice({ tone: "ok", text: `${result.sent} acquisizion${result.sent === 1 ? "e sincronizzata" : "i sincronizzate"}. Elenco consegne aggiornato.` });
+          await refresh();
+        }
       })().catch(() => refreshPending());
     };
     const workerMessage = (event: MessageEvent<{ type?: string; sent?: number }>) => {
       if (event.data?.type !== "crmvlc:outbox-synced") return;
       refreshPending();
-      if (event.data.sent) setNotice({ tone: "ok", text: `${event.data.sent} acquisizion${event.data.sent === 1 ? "e sincronizzata" : "i sincronizzate"}.` });
+      if (event.data.sent) {
+        setNotice({ tone: "ok", text: `${event.data.sent} acquisizion${event.data.sent === 1 ? "e sincronizzata" : "i sincronizzate"}. Elenco consegne aggiornato.` });
+        void refresh();
+      }
     };
     refreshPending();
     if (navigator.onLine) syncPending();
@@ -335,7 +341,7 @@ export default function Home() {
       window.removeEventListener("crmvlc:outbox-changed", refreshPending);
       navigator.serviceWorker?.removeEventListener("message", workerMessage);
     };
-  }, [data?.user.id]);
+  }, [data?.user.id, refresh]);
   useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(null), notice.tone === "error" ? 15_000 : 5_000);
@@ -1551,4 +1557,5 @@ function Modal({ title, subtitle, onClose, children }: { title: string; subtitle
 }
 
 function initials(name: string) { return name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase(); }
+
 

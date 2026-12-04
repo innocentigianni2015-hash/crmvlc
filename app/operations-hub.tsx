@@ -4,6 +4,7 @@ import { ChangeEvent, FormEvent, useCallback, useEffect, useRef, useState } from
 import { loadOfflineSnapshot, prepareDeliveryPhoto, queuePhotoAudit, saveOfflineSnapshot } from "./offline";
 import { localeTag } from "./i18n";
 import { buildGoogleMapsSegments, optimizeDeliveryRoute } from "./delivery-route";
+import { deliveredToday } from "./distributor-delivery-visibility.js";
 
 type Role = "super_admin" | "admin" | "sales_manager" | "sales" | "distributor";
 type User = { id: string; email?: string; name: string; role: Role; island: string | null };
@@ -143,12 +144,20 @@ export function OperationsHub({ user, clients, users, deliveries, notify, initia
   }, [refresh]);
 
   useEffect(() => {
-    if (user.role === "distributor") return;
-    const interval = window.setInterval(() => {
-      if (document.visibilityState === "visible" && navigator.onLine) void refresh();
-    }, 45_000);
-    return () => window.clearInterval(interval);
-  }, [refresh, user.role]);
+    const refreshVisibleData = () => {
+      if (document.visibilityState !== "visible" || !navigator.onLine) return;
+      void Promise.all([refresh(), onDataChanged?.().catch(() => undefined)]);
+    };
+    const interval = window.setInterval(refreshVisibleData, user.role === "distributor" ? 20_000 : 45_000);
+    const visibilityChanged = () => {
+      if (document.visibilityState === "visible") refreshVisibleData();
+    };
+    document.addEventListener("visibilitychange", visibilityChanged);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", visibilityChanged);
+    };
+  }, [onDataChanged, refresh, user.role]);
 
   // Dopo ogni modifica ricarica anche le consegne del CRM: lo storico dei punti le legge da lì.
   async function refreshAll() {
@@ -847,16 +856,16 @@ function DistributorPointsBoard({ userId, points, deliveries, deliveryChecks, ph
         <button className="primary" disabled={busy}>Scatta foto e registra consegna</button>
       </form>
     </ActionCard>}
-    <ActionCard index="✓" title="Ultimi rifornimenti registrati" text="Se un rifornimento non compare qui, non è stato salvato: rifallo.">
+    <ActionCard index="✓" title="Rifornimenti registrati oggi" text="L’elenco si aggiorna automaticamente. Se una consegna di oggi non compare dopo l’aggiornamento, non è ancora arrivata al server.">
       {(() => {
         const withPhoto = new Set(photoAudits.map((audit) => String(audit.delivery_id ?? "")));
-        const recentRefills = deliveries
-          .filter((delivery) => delivery.status === "delivered")
-          .sort((a, b) => String(b.completed_at ?? b.created_at ?? "").localeCompare(String(a.completed_at ?? a.created_at ?? "")))
-          .slice(0, 6);
-        return recentRefills.length
-          ? <div className="simple-list" style={{ padding: 0 }}>{recentRefills.map((delivery) => <div key={delivery.id} style={{ minHeight: 44, gridTemplateColumns: "minmax(0, 1fr) auto" }}><div><strong>{delivery.distribution_point_name ?? "Punto"} · {delivery.quantity ?? 0} {delivery.unit ?? "copie"}</strong><small>{when(delivery.completed_at ?? delivery.created_at)}</small></div><span className={withPhoto.has(delivery.id) || String(delivery.notes ?? "").startsWith("Rifornimento passato dichiarato") ? "module-status approved" : "ai-review"}>{withPhoto.has(delivery.id) ? "con foto" : String(delivery.notes ?? "").startsWith("Rifornimento passato dichiarato") ? "dichiarato" : "senza foto"}</span></div>)}</div>
-          : <MiniEmpty text="Nessun rifornimento registrato finora." />;
+        const todayRefills = deliveredToday(deliveries);
+        return <>
+          <div className="inline-actions" style={{ marginBottom: 8 }}><button type="button" disabled={busy} onClick={() => void run(() => Promise.resolve(), "Elenco consegne aggiornato.")}>Aggiorna elenco</button></div>
+          {todayRefills.length
+            ? <div className="simple-list" style={{ padding: 0 }}>{todayRefills.map((delivery) => <div key={delivery.id} style={{ minHeight: 44, gridTemplateColumns: "minmax(0, 1fr) auto" }}><div><strong>{delivery.distribution_point_name ?? "Punto"} · {delivery.quantity ?? 0} {delivery.unit ?? "copie"}</strong><small>{when(delivery.completed_at ?? delivery.created_at)}</small></div><span className={withPhoto.has(delivery.id) || String(delivery.notes ?? "").startsWith("Rifornimento passato dichiarato") ? "module-status approved" : "ai-review"}>{withPhoto.has(delivery.id) ? "con foto" : String(delivery.notes ?? "").startsWith("Rifornimento passato dichiarato") ? "dichiarato" : "senza foto"}</span></div>)}</div>
+            : <MiniEmpty text="Nessun rifornimento registrato oggi." />}
+        </>;
       })()}
     </ActionCard>
     <ActionCard index="01" title={points.length ? "Nuovo punto vendita" : "Comincia da qui"} text="Negozio mai visitato prima: nome, indirizzo, foto, quante copie lasci e quando torni a controllare.">
@@ -1456,4 +1465,5 @@ async function currentLocation(): Promise<{ latitude: number; longitude: number 
     }
   }
 }
+
 

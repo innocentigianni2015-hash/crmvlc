@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { PDFDocument } from "pdf-lib";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { isBadgeName } from "../worker/collaborator-badge.js";
 
@@ -133,6 +137,69 @@ test("profiles are not configured by default and do not accept a generic or exte
   env.COLLABORATOR_IDENTITY_ENABLED = "1";
   env.COLLABORATOR_ASSET_KEY = "not-a-real-key";
   await expect(api(self), 404);
+});
+
+test("the reminder gives direct collaborators only their own progress and never asks for unavailable uploads", async (t) => {
+  const { api, env, saveCommissions } = fixture(t);
+  const path = `${self}/progress`;
+  env.COLLABORATOR_IDENTITY_ENABLED = "0";
+  const unavailable = await expect(api(path), 200);
+  assert.match(unavailable.headers.get("cache-control"), /no-store/);
+  assert.deepEqual(await unavailable.json(), { identity: "unavailable", commissions: "unavailable", missingIdentity: [] });
+  await expect(api(path, impersonation), 403);
+  await expect(api(path, superAdmin), 403);
+  await expect(api(path, manager), 403);
+  await expect(api(path, sales, { headers: { origin: "https://different.example.test" } }), 403);
+  await expect(api(`${path}/${distributor.id}`), 404);
+  env.COLLABORATOR_COMMISSION_KEY = "47".repeat(32);
+  const before = await (await expect(api(path), 200)).json();
+  assert.equal(before.commissions, "missing");
+  await expect(saveCommissions("new"), 201);
+  const owner = await (await expect(api(path), 200)).json();
+  assert.deepEqual(owner, { identity: "unavailable", commissions: "pending", missingIdentity: [] });
+  assert.equal((await (await expect(api(path, distributor), 200)).json()).commissions, "missing");
+});
+
+test("the reminder distinguishes missing identity files, submission, review and completion", async (t) => {
+  const { api, json, upload, reviewerPath } = fixture(t);
+  const get = async () => (await expect(api(`${self}/progress`), 200)).json();
+  assert.deepEqual(await get(), { identity: "missing", commissions: "unavailable", missingIdentity: ["name", "portrait", "document"] });
+  await expect(json(self, sales, "PATCH", 0, { name: "Persona Inventada" }), 201);
+  assert.deepEqual((await get()).missingIdentity, ["portrait", "document"]);
+  await expect(upload("portrait", 1), 201);
+  assert.deepEqual((await get()).missingIdentity, ["document"]);
+  await expect(upload("document", 2), 201);
+  assert.deepEqual(await get(), { identity: "submit", commissions: "unavailable", missingIdentity: [] });
+  await expect(json(`${self}/submit`, sales, "POST", 3), 200);
+  assert.equal((await get()).identity, "pending");
+  await expect(json(reviewerPath, superAdmin, "PATCH", 4, { action: "approve", confirmed: true }), 200);
+  assert.equal((await get()).identity, "complete");
+});
+
+test("the dashboard shows residence and ID requirements with a profile button, then hides the reminder when complete", async () => {
+  const src = new URL("../app/collaborator-reminder.tsx", import.meta.url);
+  const require = createRequire(src);
+  const source = (await readFile(src, "utf8")).replace('import { type UiLocale, usePlatformLanguage } from "./i18n";', 'type UiLocale = "it" | "es" | "en";\nfunction usePlatformLanguage() { return { locale: "it" as const }; }');
+  const { outputText: transpiled } = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
+  const code = transpiled.replace(/from "(react(?:\/jsx-runtime)?)"/g, (_match, specifier) => `from "${pathToFileURL(require.resolve(specifier)).href}"`);
+  const { CollaboratorReminderCard } = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
+  const render = (options = {}) => renderToStaticMarkup(createElement(CollaboratorReminderCard, {
+    inProfile: false, offline: false, identityEnabled: false, commissionsEnabled: false, locale: "it", progress: null, failed: false, onOpen() {}, ...options,
+  }));
+  const unavailable = render();
+  assert.match(unavailable, /Residenza e IBAN/);
+  assert.match(unavailable, /Foto e documento d’identità/);
+  assert.match(unavailable, /Non ancora attivo/);
+  assert.match(unavailable, /Apri Il mio profilo/);
+  const waiting = render({ identityEnabled: true, commissionsEnabled: true, progress: { identity: "missing", commissions: "pending", missingIdentity: ["document"] } });
+  assert.match(waiting, /Completa il profilo/);
+  assert.match(waiting, /Mancano: documento d’identità/);
+  const complete = { identityEnabled: true, commissionsEnabled: true, progress: { identity: "complete", commissions: "complete", missingIdentity: [] } };
+  assert.equal(render(complete), "");
+  assert.match(render({ ...complete, inProfile: true }), /Hai completato il profilo/);
+  const offline = render({ ...complete, offline: true });
+  assert.match(offline, /Connettiti per aggiornare/);
+  assert.doesNotMatch(offline, /Hai completato il profilo/);
 });
 
 test("commission details can be configured independently of ID documents and require direct personal access", async (t) => {

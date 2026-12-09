@@ -2,6 +2,7 @@
 
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { usePlatformLanguage } from "./i18n";
+import { notifyCollaboratorProgress } from "./collaborator-reminder";
 
 type CommissionDetails = {
   address: { street: string; postcode: string; city: string; country: string };
@@ -160,7 +161,7 @@ export function CollaboratorCommissions({ reviewerTarget }: { reviewerTarget?: s
     void run((signal) => commissionApi<CommissionResponse>(path, {
       method: "PATCH", signal, headers: { ...headersFor(details?.revision ?? "new"), "x-profile-notice": response.notice },
       body: JSON.stringify({ address, holder: entries.get("holder"), iban: entries.get("iban") }),
-    }), (value) => { setResponse(value); const field = form.elements.namedItem("iban"); if (field instanceof HTMLInputElement) field.value = ""; }, copy.saved);
+    }), (value) => { setResponse(value); const field = form.elements.namedItem("iban"); if (field instanceof HTMLInputElement) field.value = ""; notifyCollaboratorProgress(); }, copy.saved);
   }
 
   function reveal() {

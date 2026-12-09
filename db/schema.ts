@@ -1,4 +1,4 @@
-import { AnySQLiteColumn, index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { AnySQLiteColumn, blob, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const users = sqliteTable("users", {
   id: text("id").primaryKey(),
@@ -30,7 +30,30 @@ export const sessions = sqliteTable("sessions", {
   expiresAt: text("expires_at").notNull(),
   createdAt: text("created_at").notNull(),
   lastSeenAt: text("last_seen_at").notNull(),
+  totpVerifiedAt: text("totp_verified_at"),
 }, (table) => [index("sessions_user_idx").on(table.userId), index("sessions_expiry_idx").on(table.expiresAt)]);
+
+export const collaboratorProfiles = sqliteTable("collaborator_profiles", {
+  userId: text("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }),
+  fullName: text("full_name").notNull(),
+  status: text("status", { enum: ["draft", "pending", "approved", "changes_requested"] }).notNull().default("draft"),
+  version: integer("version").notNull().default(1),
+  correction: text("correction", { enum: ["data", "portrait", "document"] }),
+  badgeCode: text("badge_code").unique(),
+  issuedAt: text("issued_at"),
+  reviewedBy: text("reviewed_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [index("collaborator_profiles_status_idx").on(table.status, table.updatedAt)]);
+
+export const collaboratorProfileAssets = sqliteTable("collaborator_profile_assets", {
+  userId: text("user_id").notNull().references(() => collaboratorProfiles.userId, { onDelete: "cascade" }),
+  kind: text("kind", { enum: ["portrait", "document", "document_back"] }).notNull(),
+  iv: blob("iv", { mode: "buffer" }).notNull(),
+  ciphertext: blob("ciphertext", { mode: "buffer" }).notNull(),
+  noticePath: text("notice_path").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (table) => [primaryKey({ columns: [table.userId, table.kind] })]);
 
 export const authChallenges = sqliteTable("auth_challenges", {
   id: text("id").primaryKey(),

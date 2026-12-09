@@ -166,6 +166,7 @@ const COPY: Record<string, Translation> = {
   "Utenti autorizzati": { es: "Usuarios autorizados", en: "Authorised users" },
   "Modifica ruolo e accesso": { es: "Editar rol y acceso", en: "Edit role and access" },
   "Account attivo": { es: "Cuenta activa", en: "Active account" },
+  "Profili collaboratori": { es: "Perfiles de colaboradores", en: "Collaborator profiles" },
   "Disattivandolo vengono revocate tutte le sessioni aperte.": { es: "Al desactivarlo se revocan todas las sesiones abiertas.", en: "Disabling it revokes all open sessions." },
   "Contatti personali": { es: "Datos de contacto", en: "Contact details" },
   "Telefono non inserito": { es: "Teléfono no indicado", en: "Phone not provided" },

@@ -86,6 +86,17 @@ npx wrangler secret put AUTH_SECRET
 
 Non copiare `AUTH_SECRET` in `wrangler.jsonc`, `.env`, documentazione o Git.
 
+### Profili riservati Sales e Distributori
+
+La sezione rimane disattivata finché non è configurata. Prima di attivarla:
+
+1. Definire con il responsabile del trattamento perché conservare le copie d’identità anche dopo la verifica, per quanto tempo (o secondo quale criterio), chi controlla le scadenze e come gestire le richieste degli interessati. Il Super Admin cancella manualmente il documento dalla scheda del collaboratore. Disattivare un account revoca il tesserino, ma non cancella le copie.
+2. Pubblicare l’informativa dedicata, verificata e completa, a un percorso versionato dello stesso sito, ad esempio `/privacy/collaboratori-v1`. L’attuale `/privacy` riguarda i contatti della landing e non è adatta. Configurare il percorso come `COLLABORATOR_PRIVACY_NOTICE_PATH` per il Worker; la pagina deve essere raggiungibile prima di attivare il caricamento.
+3. Applicare la migrazione `0029_collaborator_profiles.sql` prima del nuovo Worker. Inserire da Cloudflare un secret `COLLABORATOR_ASSET_KEY` (32 byte casuali codificati in 64 caratteri esadecimali, da custodire separatamente da `AUTH_SECRET`). Non copiarlo nel repository, nei log o in chat. La perdita del secret rende illeggibili le copie; non rigenerarlo sul Worker con file presenti senza un piano di migrazione delle chiavi.
+4. Collaudare con documenti e foto fittizi. Il Super Admin esce e rientra con l’autenticatore. Verificare che un collaboratore non acceda a un profilo altrui e che le viste impersonate non permettano l’accesso o la modifica delle credenziali.
+
+Le foto e le immagini dei documenti sono cifrate a livello applicativo in D1, separate dai file pubblici e dalle foto di consegna. L’eliminazione riguarda i record attivi; i backup o il ripristino a un punto nel tempo possono contenere copie cifrate per la finestra del piano D1. Verificare anche la politica dei backup e riapplicare le cancellazioni registrate prima di riaprire la funzione dopo un ripristino.
+
 ## 5. WhatsApp VIP Pass
 
 Per attivare l'invio dei coupon servono credenziali e template approvati dal

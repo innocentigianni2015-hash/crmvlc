@@ -6,9 +6,10 @@ import { OperationsHub } from "./operations-hub";
 import { clearOfflineSnapshots, loadOfflineSnapshot, pendingOutboxCount, saveOfflineSnapshot, syncPhotoAuditOutbox } from "./offline";
 import { HelpAssistantDrawer, HelpBootstrap, HelpPage } from "./help-assistant";
 import { LanguageSelector, localeTag, platformOwnership, UiLocale, usePlatformLanguage } from "./i18n";
+import { CollaboratorProfile, CollaboratorReviews } from "./collaborator-profile";
 
 type Role = "super_admin" | "admin" | "sales_manager" | "sales" | "distributor";
-type ActiveModule = "crm" | "operations" | "pricing" | "quotes" | "contracts" | "distribution" | "admin" | "audit" | "podcast" | "help" | "applications";
+type ActiveModule = "crm" | "operations" | "pricing" | "quotes" | "contracts" | "distribution" | "admin" | "audit" | "podcast" | "help" | "applications" | "my_profile" | "collaborator_reviews";
 type InstallPromptEvent = Event & { prompt(): Promise<void>; userChoice: Promise<{ outcome: "accepted" | "dismissed" }> };
 const BACKGROUND_LOCK_MS = 60 * 60 * 1000;
 const BACKGROUND_AT_KEY = "crmvlc:backgrounded-at";
@@ -89,6 +90,7 @@ type Bootstrap = {
   impersonation?: { startedAt: string; expiresAt: string } | null;
   impersonationUsers?: User[];
   help?: HelpBootstrap;
+  collaboratorProfilesEnabled?: boolean;
 };
 
 const ISLANDS = ["Tenerife", "Gran Canaria", "Lanzarote", "Fuerteventura", "La Palma"];
@@ -182,6 +184,7 @@ export default function Home() {
   const [editingContract, setEditingContract] = useState<Contract | null>(null);
   const [deliveryModal, setDeliveryModal] = useState<Delivery | "new" | null>(null);
   const [profileModal, setProfileModal] = useState(false);
+  const [accountRevision, setAccountRevision] = useState(0);
   const [impersonationModal, setImpersonationModal] = useState<"sales" | "distributor" | null>(null);
   const [promotionPopup, setPromotionPopup] = useState<DiscountCampaign | null>(null);
   const [preferredDiscountCampaignId, setPreferredDiscountCampaignId] = useState("");
@@ -211,7 +214,7 @@ export default function Home() {
       setLocale(result.user.language ?? "es");
       setData(result);
       await saveOfflineSnapshot("bootstrap", result.user.id, result);
-      if (result.user.role === "distributor") setActive("operations");
+      if (result.user.role === "distributor") setActive((current) => current === "my_profile" ? current : "operations");
       setAuthRequired(false);
       setOfflineMode(false);
       setOfflineSavedAt(null);
@@ -224,7 +227,7 @@ export default function Home() {
         const cached = await loadOfflineSnapshot<Bootstrap>("bootstrap").catch(() => null);
         if (cached) {
           setData(cached.value);
-          if (cached.value.user.role === "distributor") setActive("operations");
+          if (cached.value.user.role === "distributor") setActive((current) => current === "my_profile" ? current : "operations");
           setAuthRequired(false);
           setOfflineMode(true);
           setOfflineSavedAt(cached.savedAt);
@@ -384,6 +387,9 @@ export default function Home() {
 
   const sessionActor = data.sessionActor ?? data.user;
   const effectiveRole = data.user.role;
+  const directProfileSession = data.collaboratorProfilesEnabled && !data.demoMode && !data.impersonation && sessionActor.id === data.user.id;
+  const canOpenCollaboratorProfile = directProfileSession && (effectiveRole === "sales" || effectiveRole === "distributor");
+  const canReviewCollaborators = directProfileSession && effectiveRole === "super_admin";
   const helpData: HelpBootstrap = data.help ?? {
     entries: [], drafts: [], history: [], tickets: [], aiEnabled: false,
     usage: { month_key: "—", spent_micro_usd: 0, reserved_micro_usd: 0, request_count: 0, budget_micro_usd: 25_000_000, updated_at: new Date().toISOString() },
@@ -421,7 +427,7 @@ export default function Home() {
   }
 
   async function saveLanguage(next: UiLocale) {
-    if (offlineMode) return;
+    if (offlineMode || data?.impersonation) return;
     try {
       await api("/api/profile", {
         method: "PATCH",
@@ -518,6 +524,8 @@ export default function Home() {
           {data.user.role !== "distributor" && <button className={active === "podcast" ? "active" : ""} onClick={() => setActive("podcast")}><i>11</i> Podcast</button>}
           <button className={active === "help" ? "active" : ""} onClick={() => setActive("help")}><i>12</i> Guida & AI</button>
           {["super_admin", "admin"].includes(data.user.role) && <button className={active === "applications" ? "active" : ""} onClick={() => setActive("applications")}><i>13</i> Candidature</button>}
+          {canOpenCollaboratorProfile && <button className={active === "my_profile" ? "active" : ""} onClick={() => setActive("my_profile")}><i>14</i> Il mio profilo</button>}
+          {canReviewCollaborators && <button className={active === "collaborator_reviews" ? "active" : ""} onClick={() => setActive("collaborator_reviews")}><i>14</i> Profili collaboratori</button>}
         </nav>
         <div className="ops-scope"><span className="live-dot" /><div><strong>{data.demoMode ? "Dati dimostrativi" : "Dati reali"}</strong><small>{data.impersonation ? `Come ${data.user.name}` : data.user.island ?? "Tutte le isole"}</small></div></div>
       </aside>
@@ -525,7 +533,7 @@ export default function Home() {
       <main className="ops-main">
         <header className="ops-topbar">
           <div className="ops-search"><span>⌕</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Cerca clienti, preventivi, contratti o consegne…" aria-label="Cerca" /></div>
-          <div className="ops-user"><LanguageSelector compact onSelect={saveLanguage} /><a className="whatsapp-button" href={WHATSAPP_URL} target="_blank" rel="noopener noreferrer" aria-label="Apri WhatsApp con CRMVLC">WA<span>WhatsApp</span></a>{!standalone && <button className="install-button" onClick={() => void installApp()}>Installa</button>}<button className="profile-trigger" onClick={() => setProfileModal(true)} aria-label="Modifica il profilo"><span>{initials(data.user.name)}</span><div><strong>{data.user.name}</strong><small>{roleLabels[data.user.role]}{data.user.island ? ` · ${data.user.island}` : ""}</small></div></button><button onClick={logout}>Esci</button></div>
+          <div className="ops-user"><LanguageSelector compact onSelect={saveLanguage} /><a className="whatsapp-button" href={WHATSAPP_URL} target="_blank" rel="noopener noreferrer" aria-label="Apri WhatsApp con CRMVLC">WA<span>WhatsApp</span></a>{!standalone && <button className="install-button" onClick={() => void installApp()}>Installa</button>}<button className="profile-trigger" onClick={() => canOpenCollaboratorProfile ? setActive("my_profile") : setProfileModal(true)} disabled={Boolean(data.impersonation)} aria-label={canOpenCollaboratorProfile ? "Il mio profilo" : "Modifica il profilo"}><span>{initials(data.user.name)}</span><div><strong>{data.user.name}</strong><small>{roleLabels[data.user.role]}{data.user.island ? ` · ${data.user.island}` : ""}</small></div></button><button onClick={logout}>Esci</button></div>
         </header>
         {data.impersonation && <div className="impersonation-strip"><div><strong>Modalità operativa · {roleLabels[data.user.role]}</strong><span>Stai lavorando come {data.user.name}. Le modifiche sono reali e l’audit registra anche {sessionActor.name}.</span></div><button onClick={() => void stopImpersonation()}>Torna Super Admin</button></div>}
         {(offlineMode || pendingCount > 0) && <div className={`connectivity-strip ${offlineMode ? "offline" : "pending"}`}><strong>{offlineMode ? "Modalità offline" : "Sincronizzazione"}</strong><span>{offlineMode ? `Dati salvati ${offlineSavedAt ? dateTime(new Date(offlineSavedAt).toISOString()) : "sul dispositivo"} · contratti e amministrazione richiedono la rete.` : `${pendingCount} acquisizion${pendingCount === 1 ? "e in attesa" : "i in attesa"} di invio.`}</span></div>}
@@ -568,6 +576,8 @@ export default function Home() {
         {active === "admin" && ["super_admin", "admin"].includes(data.user.role) && <AdminPanel data={data} refresh={refresh} notify={notify} />}
         {active === "applications" && ["super_admin", "admin"].includes(data.user.role) && <ApplicationsPanel applications={data.salesApplications ?? []} refresh={refresh} notify={notify} />}
         {active === "audit" && data.user.role === "super_admin" && <AuditPanel events={data.audit} emails={data.emailOutbox} refresh={refresh} notify={notify} />}
+        {active === "my_profile" && canOpenCollaboratorProfile && <CollaboratorProfile key={`${data.user.id}:${accountRevision}`} offline={offlineMode} onEditAccount={() => setProfileModal(true)} />}
+        {active === "collaborator_reviews" && canReviewCollaborators && <CollaboratorReviews key={sessionActor.id} offline={offlineMode} />}
         {active === "podcast" && data.user.role !== "distributor" && <PodcastCalendar data={data} refresh={refresh} notify={notify} />}
         {active === "help" && <HelpPage user={data.user} help={helpData} offline={offlineMode} refresh={refresh} notify={notify} onNavigate={navigateFromHelp} />}
         <footer className="platform-owner">{platformOwnership(locale)}</footer>
@@ -579,7 +589,7 @@ export default function Home() {
       {superseding && <SupersedeModal contract={superseding} onClose={() => setSuperseding(null)} onSaved={async () => { setSuperseding(null); notify("Contratto annullato e nuova versione creata."); await refresh(); }} />}
       {editingContract && <ContractEditModal contract={editingContract} catalog={data.priceItems} onClose={() => setEditingContract(null)} onSaved={async () => { setEditingContract(null); notify("Contratto aggiornato."); await refresh(); }} />}
       {deliveryModal && <DeliveryModal data={data} delivery={deliveryModal === "new" ? null : deliveryModal} onClose={() => setDeliveryModal(null)} onSaved={async () => { setDeliveryModal(null); notify(deliveryModal === "new" ? "Consegna assegnata." : "Consegna aggiornata."); await refresh(); }} />}
-      {profileModal && <ProfileModal user={data.user} onClose={() => setProfileModal(false)} onSaved={async (message) => { setProfileModal(false); notify(message); await refresh(); }} />}
+      {profileModal && <ProfileModal user={data.user} onClose={() => setProfileModal(false)} onSaved={async (message) => { setProfileModal(false); setAccountRevision((value) => value + 1); notify(message); await refresh(); }} />}
       {impersonationModal && <ImpersonationModal role={impersonationModal} users={data.impersonationUsers ?? []} currentUserId={data.impersonation ? data.user.id : null} onClose={() => setImpersonationModal(null)} onStarted={impersonationStarted} />}
       {promotionPopup && <PromotionModal campaign={promotionPopup} onDismiss={(useCampaign) => {
         window.sessionStorage.setItem(`crmvlc:promotion-seen:${promotionPopup.id}`, "1");

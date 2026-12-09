@@ -36,6 +36,7 @@ import { handlePasswordAuth, sendUserInvitation } from "./password-auth.js";
 import { createImpersonationToken, verifyImpersonationToken } from "./impersonation.js";
 import { canaryDateKey, canaryLocalToIso, oneHourAfter } from "./podcast-scheduling.js";
 import { handleHelpApi, loadHelpBootstrap } from "./help-assistant.js";
+import { collaboratorProfilesConfigured, handleCollaboratorProfileApi } from "./collaborator-profile.js";
 
 type RuntimeEnv = Env & {
   AI?: Ai;
@@ -45,6 +46,8 @@ type RuntimeEnv = Env & {
   DEMO_MODE?: string;
   DEMO_EMAIL?: string;
   DEMO_PASSWORD?: string;
+  COLLABORATOR_ASSET_KEY?: string;
+  COLLABORATOR_PRIVACY_NOTICE_PATH?: string;
 };
 
 type UserRow = {
@@ -59,6 +62,7 @@ type UserRow = {
   sales_manager_name?: string | null;
   active: number;
   created_at?: string;
+  totp_verified_at?: string | null;
 };
 
 type AuthenticatedUser = UserRow & {
@@ -395,6 +399,11 @@ export async function handleCrmApi(
 
     const user = await requireUser(request, env, ctx);
 
+    const collaboratorResponse = await handleCollaboratorProfileApi(request, env, user, (action, subjectId, details, afterMutation) => (
+      prepareAudit(env, request, user, action, "collaborator_profile", subjectId, details, afterMutation)
+    ));
+    if (collaboratorResponse) return collaboratorResponse;
+
     const helpResponse = await handleHelpApi(request, env, user, (auditRequest, _actor, action, entityType, entityId, payload) => (
       appendAudit(env, auditRequest, user, action, entityType, entityId, payload)
     ));
@@ -414,6 +423,10 @@ export async function handleCrmApi(
       return updateSalesApplication(request, salesApplicationMatch[1], user, env);
     }
     if (url.pathname === "/api/profile" && request.method === "PATCH") {
+      // Changing the login email while impersonating would let an operator take over the account.
+      if (user.impersonation || user.id !== user.sessionActor.id) {
+        throw new ApiError(403, "direct_session_required", "I dati dell’account si modificano solo accedendo con il proprio utente.");
+      }
       const profileResponse = await updateProfile(request, user, env);
       return profileResponse;
     }
@@ -1073,6 +1086,7 @@ async function bootstrap(user: AuthenticatedUser, env: RuntimeEnv): Promise<Resp
     podcastInterviewers,
     salesApplications,
     help,
+    collaboratorProfilesEnabled: collaboratorProfilesConfigured(env),
     demoMode: isDemoEnabled(env) && user.email === normalizeEmail(env.DEMO_EMAIL),
   });
 }
@@ -2302,7 +2316,7 @@ async function requireUser(request: Request, env: RuntimeEnv, ctx: ExecutionCont
   const sessionId = await sha256(token);
   const now = new Date().toISOString();
   const sessionActor = await env.DB.prepare(
-    "SELECT u.id, u.email, u.name, u.phone, u.language, u.role, u.island, u.sales_manager_id, u.active FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ? AND u.active = 1 LIMIT 1",
+    "SELECT u.id, u.email, u.name, u.phone, u.language, u.role, u.island, u.sales_manager_id, u.active, s.totp_verified_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ? AND u.active = 1 LIMIT 1",
   ).bind(sessionId, now).first<UserRow>();
   if (!sessionActor) throw new ApiError(401, "session_expired", "Sessione scaduta. Accedi nuovamente.");
   ctx.waitUntil(env.DB.prepare("UPDATE sessions SET last_seen_at = ? WHERE id = ?").bind(now, sessionId).run().then(() => undefined));
@@ -2380,6 +2394,19 @@ async function appendAudit(
   entityId: string,
   payload: unknown,
 ): Promise<void> {
+  await (await prepareAudit(env, request, actor, action, entityType, entityId, payload)).run();
+}
+
+async function prepareAudit(
+  env: RuntimeEnv,
+  request: Request,
+  actor: UserRow | AuthenticatedUser | string | null,
+  action: string,
+  entityType: string,
+  entityId: string,
+  payload: unknown,
+  afterMutation = false,
+): Promise<D1PreparedStatement> {
   const authenticated = typeof actor === "object" && actor !== null && "sessionActor" in actor ? actor as AuthenticatedUser : null;
   const actorUserId = typeof actor === "string" || actor === null ? actor : authenticated?.sessionActor.id ?? actor.id;
   const auditedPayload = authenticated?.impersonation
@@ -2389,8 +2416,10 @@ async function appendAudit(
   const payloadSha256 = await sha256(payloadJson);
   const rawIp = request.headers.get("cf-connecting-ip");
   const ipHash = rawIp ? await sha256(`${env.AUTH_SECRET ?? "vlc"}:${rawIp}`) : null;
-  await env.DB.prepare("INSERT INTO audit_events (id, actor_user_id, action, entity_type, entity_id, payload_json, payload_sha256, ip_hash, user_agent, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-    .bind(crypto.randomUUID(), actorUserId, action, entityType, entityId, payloadJson, payloadSha256, ipHash, cleanOptionalText(request.headers.get("user-agent"), 300), new Date().toISOString()).run();
+  // When the audit is appended to a D1 batch, only record a successful mutation.
+  return env.DB.prepare(`INSERT INTO audit_events (id, actor_user_id, action, entity_type, entity_id, payload_json, payload_sha256, ip_hash, user_agent, created_at)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${afterMutation ? " WHERE changes() > 0" : ""}`)
+    .bind(crypto.randomUUID(), actorUserId, action, entityType, entityId, payloadJson, payloadSha256, ipHash, cleanOptionalText(request.headers.get("user-agent"), 300), new Date().toISOString());
 }
 
 function withImpersonationAudit(payload: unknown, user: AuthenticatedUser): Record<string, unknown> {

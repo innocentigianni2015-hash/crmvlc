@@ -3,6 +3,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { type UiLocale, usePlatformLanguage } from "./i18n";
 import { CollaboratorCommissions, commissionCopy } from "./collaborator-commissions";
+import { collaboratorReminderCopy, notifyCollaboratorProgress } from "./collaborator-reminder";
 import "./collaborator-profile.css";
 
 type Asset = "portrait" | "document" | "document_back";
@@ -180,7 +181,7 @@ function useProfileActions(copy: Copy, setDetail: (value: ProfileData) => void) 
     try {
       const value = await action(controller.signal);
       if (controller.signal.aborted) return false;
-      if (value) setDetail(value);
+      if (value) { setDetail(value); notifyCollaboratorProgress(); }
       setNotice(message);
       return true;
     } catch (error) {
@@ -198,7 +199,7 @@ export function CollaboratorProfile({ offline, onEditAccount, showIdentity = tru
   const { locale } = usePlatformLanguage();
   const copy = COPY[locale];
   return <section className="ops-page collaborator-page" data-i18n-lock={locale}>
-    <SectionHeading title={copy.myProfile} subtitle={showIdentity ? copy.sub : commissionCopy[locale].intro} copy={copy} />
+    <SectionHeading title={copy.myProfile} subtitle={showIdentity ? copy.sub : showCommissions ? commissionCopy[locale].intro : collaboratorReminderCopy[locale].profileHelp} copy={copy} />
     {offline ? <div className="data-card collaborator-body">{copy.offline}</div> : <div className="collaborator-stack">
       {showIdentity ? <SelfProfile copy={copy} locale={locale} onEditAccount={onEditAccount} /> : <button type="button" className="secondary" onClick={onEditAccount}>{copy.editAccount}</button>}
       {showCommissions && <CollaboratorCommissions />}

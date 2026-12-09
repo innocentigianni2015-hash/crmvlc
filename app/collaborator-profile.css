@@ -50,6 +50,39 @@
 .commission-iban { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .commission-card form > a { color: #1d5278; width: fit-content; }
 
+.ops-sidebar nav button.collaborator-nav { border: 1px solid #576d80; color: #fff; background: #19374e; }
+.ops-sidebar nav button.collaborator-nav:hover, .ops-sidebar nav button.collaborator-nav.active { background: #26465d; }
+.collaborator-nav small { display: block; margin-top: 3px; color: #c9d9e7; font-size: 10px; }
+.collaborator-reminder {
+  margin: 22px 34px 0; padding: 18px 20px; border: 1px solid #cad9e3; border-left: 5px solid #295475;
+  border-radius: 12px; background: #f1f6fa; color: var(--ink); box-shadow: 0 5px 16px rgba(16, 42, 67, .06);
+}
+.collaborator-reminder--action { border-left-color: #b94b31; background: #fff6ee; }
+.collaborator-reminder-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.collaborator-reminder-head h2 { margin: 3px 0 6px; font-size: clamp(20px, 2.4vw, 25px); line-height: 1.15; }
+.collaborator-reminder p { margin: 0; font-size: 13px; color: #475f72; line-height: 1.45; }
+.collaborator-reminder .collaborator-reminder-eyebrow { color: #285074; font-size: 11px; font-weight: 800; letter-spacing: .075em; text-transform: uppercase; }
+.collaborator-reminder--action .collaborator-reminder-eyebrow { color: #923d2b; }
+.collaborator-reminder-head .primary { flex: 0 0 auto; align-self: center; background: #19415e; min-height: 44px; box-shadow: none; }
+.collaborator-reminder-head .primary:hover { background: #0e2e48; }
+.collaborator-reminder-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 13px 0 10px; padding: 0; list-style: none; }
+.collaborator-reminder-steps li { min-width: 0; display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 7px; padding: 10px 12px; border: 1px solid #d5e0e8; border-radius: 9px; background: #fff; }
+.collaborator-reminder-steps strong { display: block; margin-bottom: 3px; font-size: 14px; }
+.collaborator-reminder .collaborator-reminder-missing { margin-top: 3px; color: #813727; font-weight: 650; }
+.collaborator-reminder-state { padding: 4px 8px; border-radius: 20px; color: #29485c; background: #edf2f6; font-size: 11px; font-weight: 750; }
+.collaborator-reminder-state--missing, .collaborator-reminder-state--submit, .collaborator-reminder-state--changes_requested { color: #7d3320; background: #ffe8d9; }
+.collaborator-reminder-state--pending { color: #624700; background: #fff1c8; }
+.collaborator-reminder-state--complete { color: #17593e; background: #def2e5; }
+.collaborator-reminder .collaborator-reminder-note { font-size: 12px; }
+
+@media (max-width: 780px) {
+  .collaborator-reminder { margin: 12px 12px 0; padding: 14px; }
+  .collaborator-reminder-head { flex-direction: column; gap: 10px; }
+  .collaborator-reminder-head .primary { align-self: stretch; }
+  .collaborator-reminder-steps { grid-template-columns: minmax(0, 1fr); }
+  .ops-sidebar nav button.collaborator-nav { flex-basis: 110px; }
+}
+
 @media (max-width: 650px) {
   .commission-fields { grid-template-columns: minmax(0, 1fr); }
 }

@@ -96,6 +96,9 @@ export async function handleCollaboratorProfileApi(request: Request, env: Profil
     if (review && !actor.sessionActor.totp_verified_at) {
       throw new ProfileError(403, "totp_session_required", "Per verificare i profili, esci e accedi di nuovo con il codice dell’autenticatore.");
     }
+    if (path === `${SELF}/progress` && request.method === "GET") {
+      return await collaboratorProgress(env, actor.id);
+    }
     const commissionReview = path.match(/^\/api\/admin\/collaborator-profiles\/([a-z\d_-]{1,128})\/commissions(?:\/(reveal|verify))?$/i);
     if (path === `${SELF}/commissions` || commissionReview) {
       const commissionKey = commissionKeyHex(env);
@@ -136,6 +139,34 @@ export async function handleCollaboratorProfileApi(request: Request, env: Profil
 }
 
 function isCollaborator(role: Role): role is "sales" | "distributor" { return role === "sales" || role === "distributor"; }
+
+async function collaboratorProgress(env: ProfileEnv, userId: string) {
+  const identityEnabled = collaboratorProfilesConfigured(env);
+  const commissionsEnabled = collaboratorCommissionsConfigured(env);
+  // Only completeness flags go to the dashboard. Never open the encrypted records here.
+  const [identity, commissions] = await Promise.all([
+    identityEnabled ? env.DB.prepare(`SELECT p.status,
+      EXISTS (SELECT 1 FROM collaborator_profile_assets a WHERE a.user_id = p.user_id AND a.kind = 'portrait') AS has_portrait,
+      EXISTS (SELECT 1 FROM collaborator_profile_assets a WHERE a.user_id = p.user_id AND a.kind = 'document') AS has_document
+      FROM collaborator_profiles p WHERE p.user_id = ?`).bind(userId).first<{ status: ProfileStatus; has_portrait: number; has_document: number }>() : null,
+    commissionsEnabled ? env.DB.prepare("SELECT verified_at IS NOT NULL AS verified FROM collaborator_commission_details WHERE user_id = ?")
+      .bind(userId).first<{ verified: number }>() : null,
+  ]);
+  const missingIdentity = !identityEnabled || identity?.status === "approved" ? [] : [
+    ...(!identity ? ["name"] : []),
+    ...(!identity?.has_portrait ? ["portrait"] : []),
+    ...(!identity?.has_document ? ["document"] : []),
+  ];
+  return json({
+    identity: !identityEnabled ? "unavailable"
+      : identity?.status === "approved" ? "complete"
+        : identity?.status === "pending" ? "pending"
+          : identity?.status === "changes_requested" ? "changes_requested"
+            : missingIdentity.length ? "missing" : "submit",
+    commissions: !commissionsEnabled ? "unavailable" : !commissions ? "missing" : commissions.verified ? "complete" : "pending",
+    missingIdentity,
+  });
+}
 
 async function findProfile(db: D1Database, userId: string, own: boolean): Promise<ProfileRow> {
   const row = await db.prepare(`${PROFILE_QUERY} WHERE u.id = ?`).bind(userId).first<ProfileRow>();

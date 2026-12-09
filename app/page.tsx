@@ -7,6 +7,7 @@ import { clearOfflineSnapshots, loadOfflineSnapshot, pendingOutboxCount, saveOff
 import { HelpAssistantDrawer, HelpBootstrap, HelpPage } from "./help-assistant";
 import { LanguageSelector, localeTag, platformOwnership, UiLocale, usePlatformLanguage } from "./i18n";
 import { CollaboratorProfile, CollaboratorReviews } from "./collaborator-profile";
+import { CollaboratorReminder, collaboratorReminderCopy } from "./collaborator-reminder";
 
 type Role = "super_admin" | "admin" | "sales_manager" | "sales" | "distributor";
 type ActiveModule = "crm" | "operations" | "pricing" | "quotes" | "contracts" | "distribution" | "admin" | "audit" | "podcast" | "help" | "applications" | "my_profile" | "collaborator_reviews";
@@ -388,9 +389,11 @@ export default function Home() {
 
   const sessionActor = data.sessionActor ?? data.user;
   const effectiveRole = data.user.role;
-  const directProfileSession = (data.collaboratorProfilesEnabled || data.collaboratorCommissionsEnabled) && !data.demoMode && !data.impersonation && sessionActor.id === data.user.id;
+  const directProfileSession = !data.demoMode && !data.impersonation && sessionActor.id === data.user.id;
   const canOpenCollaboratorProfile = directProfileSession && (effectiveRole === "sales" || effectiveRole === "distributor");
-  const canReviewCollaborators = directProfileSession && effectiveRole === "super_admin";
+  const canReviewCollaborators = directProfileSession && effectiveRole === "super_admin" && (data.collaboratorProfilesEnabled || data.collaboratorCommissionsEnabled);
+  const reminderCopy = collaboratorReminderCopy[locale];
+  function openCollaboratorProfile() { setActive("my_profile"); window.scrollTo(0, 0); }
   const helpData: HelpBootstrap = data.help ?? {
     entries: [], drafts: [], history: [], tickets: [], aiEnabled: false,
     usage: { month_key: "—", spent_micro_usd: 0, reserved_micro_usd: 0, request_count: 0, budget_micro_usd: 25_000_000, updated_at: new Date().toISOString() },
@@ -513,6 +516,9 @@ export default function Home() {
         <button className="ops-brand" onClick={() => setActive(data.user.role === "distributor" ? "operations" : "crm")}><img src={BRAND_LOGO} alt="" /><div><strong>CRMVLC</strong><small>CRM & Contratti</small></div></button>
         <nav>
           {data.user.role !== "distributor" && <button className={active === "crm" ? "active" : ""} onClick={() => setActive("crm")}><i>01</i> CRM</button>}
+          {canOpenCollaboratorProfile && <button className={`collaborator-nav${active === "my_profile" ? " active" : ""}`} aria-current={active === "my_profile" ? "page" : undefined} onClick={openCollaboratorProfile} data-i18n-lock={locale}>
+            <i aria-hidden="true">14</i><span>{reminderCopy.nav}<small>{reminderCopy.navDetail}</small></span>
+          </button>}
           <button className={active === "operations" ? "active" : ""} onClick={() => { setOperationsInitialTab(data.user.role === "distributor" ? "distribution" : "overview"); setActive("operations"); }}><i>02</i> Moduli OS</button>
           {data.user.role !== "distributor" && <button className={active === "pricing" ? "active" : ""} onClick={() => setActive("pricing")}><i>03</i> Listino</button>}
           {data.user.role !== "distributor" && <button className={active === "quotes" ? "active" : ""} onClick={() => setActive("quotes")}><i>04</i> Preventivi</button>}
@@ -525,7 +531,6 @@ export default function Home() {
           {data.user.role !== "distributor" && <button className={active === "podcast" ? "active" : ""} onClick={() => setActive("podcast")}><i>11</i> Podcast</button>}
           <button className={active === "help" ? "active" : ""} onClick={() => setActive("help")}><i>12</i> Guida & AI</button>
           {["super_admin", "admin"].includes(data.user.role) && <button className={active === "applications" ? "active" : ""} onClick={() => setActive("applications")}><i>13</i> Candidature</button>}
-          {canOpenCollaboratorProfile && <button className={active === "my_profile" ? "active" : ""} onClick={() => setActive("my_profile")}><i>14</i> Il mio profilo</button>}
           {canReviewCollaborators && <button className={active === "collaborator_reviews" ? "active" : ""} onClick={() => setActive("collaborator_reviews")}><i>14</i> Profili collaboratori</button>}
         </nav>
         <div className="ops-scope"><span className="live-dot" /><div><strong>{data.demoMode ? "Dati dimostrativi" : "Dati reali"}</strong><small>{data.impersonation ? `Come ${data.user.name}` : data.user.island ?? "Tutte le isole"}</small></div></div>
@@ -534,11 +539,12 @@ export default function Home() {
       <main className="ops-main">
         <header className="ops-topbar">
           <div className="ops-search"><span>⌕</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Cerca clienti, preventivi, contratti o consegne…" aria-label="Cerca" /></div>
-          <div className="ops-user"><LanguageSelector compact onSelect={saveLanguage} /><a className="whatsapp-button" href={WHATSAPP_URL} target="_blank" rel="noopener noreferrer" aria-label="Apri WhatsApp con CRMVLC">WA<span>WhatsApp</span></a>{!standalone && <button className="install-button" onClick={() => void installApp()}>Installa</button>}<button className="profile-trigger" onClick={() => canOpenCollaboratorProfile ? setActive("my_profile") : setProfileModal(true)} disabled={Boolean(data.impersonation)} aria-label={canOpenCollaboratorProfile ? "Il mio profilo" : "Modifica il profilo"}><span>{initials(data.user.name)}</span><div><strong>{data.user.name}</strong><small>{roleLabels[data.user.role]}{data.user.island ? ` · ${data.user.island}` : ""}</small></div></button><button onClick={logout}>Esci</button></div>
+          <div className="ops-user"><LanguageSelector compact onSelect={saveLanguage} /><a className="whatsapp-button" href={WHATSAPP_URL} target="_blank" rel="noopener noreferrer" aria-label="Apri WhatsApp con CRMVLC">WA<span>WhatsApp</span></a>{!standalone && <button className="install-button" onClick={() => void installApp()}>Installa</button>}<button className="profile-trigger" onClick={() => canOpenCollaboratorProfile ? openCollaboratorProfile() : setProfileModal(true)} disabled={Boolean(data.impersonation)} aria-label={canOpenCollaboratorProfile ? reminderCopy.nav : "Modifica il profilo"}><span>{initials(data.user.name)}</span><div><strong>{data.user.name}</strong><small>{roleLabels[data.user.role]}{data.user.island ? ` · ${data.user.island}` : ""}</small></div></button><button onClick={logout}>Esci</button></div>
         </header>
         {data.impersonation && <div className="impersonation-strip"><div><strong>Modalità operativa · {roleLabels[data.user.role]}</strong><span>Stai lavorando come {data.user.name}. Le modifiche sono reali e l’audit registra anche {sessionActor.name}.</span></div><button onClick={() => void stopImpersonation()}>Torna Super Admin</button></div>}
         {(offlineMode || pendingCount > 0) && <div className={`connectivity-strip ${offlineMode ? "offline" : "pending"}`}><strong>{offlineMode ? "Modalità offline" : "Sincronizzazione"}</strong><span>{offlineMode ? `Dati salvati ${offlineSavedAt ? dateTime(new Date(offlineSavedAt).toISOString()) : "sul dispositivo"} · contratti e amministrazione richiedono la rete.` : `${pendingCount} acquisizion${pendingCount === 1 ? "e in attesa" : "i in attesa"} di invio.`}</span></div>}
         {data.demoMode && <div className="demo-strip"><strong>Modalità demo</strong><span>Usa esclusivamente dati fittizi. Le email OTP non sono attive.</span></div>}
+        {canOpenCollaboratorProfile && <CollaboratorReminder key={sessionActor.id} inProfile={active === "my_profile"} offline={offlineMode} identityEnabled={!!data.collaboratorProfilesEnabled} commissionsEnabled={!!data.collaboratorCommissionsEnabled} onOpen={openCollaboratorProfile} />}
 
         {active === "crm" && <section className="ops-page">
           <PageHeading eyebrow="Operatività commerciale" title="CRM" subtitle="Ogni utente vede soltanto il perimetro autorizzato." action={<button className="primary" onClick={() => setClientModal(true)}>＋ Nuovo cliente</button>} />

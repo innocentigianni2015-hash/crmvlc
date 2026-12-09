@@ -4,10 +4,10 @@ import { ChangeEvent, FormEvent, useCallback, useEffect, useRef, useState } from
 import { loadOfflineSnapshot, prepareDeliveryPhoto, queuePhotoAudit, saveOfflineSnapshot } from "./offline";
 import { localeTag } from "./i18n";
 import { buildGoogleMapsSegments, optimizeDeliveryRoute } from "./delivery-route";
-import { deliveredToday } from "./distributor-delivery-visibility.js";
+import { canaryDateKey, deliveredToday } from "./distributor-delivery-visibility.js";
 
 type Role = "super_admin" | "admin" | "sales_manager" | "sales" | "distributor";
-type User = { id: string; email?: string; name: string; role: Role; island: string | null };
+type User = { id: string; email?: string; name: string; role: Role; island: string | null; active?: number };
 type Client = { id: string; company_name: string; island: string };
 type Delivery = {
   id: string; client_company?: string | null; island: string; status: string; distributor_user_id?: string; distributor_name?: string;
@@ -30,6 +30,7 @@ type Snapshot = {
   inventory: RecordRow[];
   distributionPoints: RecordRow[];
   photoAudits: RecordRow[];
+  deliveriesAwaitingPhoto?: RecordRow[];
   deliveryChecks: RecordRow[];
   salesCheckins: RecordRow[];
   salesTasks: RecordRow[];
@@ -630,11 +631,37 @@ function GeoAuditPanel({ data, user, users, clients, deliveries, busy, run, subm
 }) {
   const canManage = ["super_admin", "admin", "sales_manager"].includes(user.role);
   const freeConfirmationPoints = data.distributionPoints;
+  const awaitingPhoto = data.deliveriesAwaitingPhoto ?? [];
   const nowMs = Date.now();
   const isOverdue = (row: RecordRow) => Boolean(row.next_check_due_at) && new Date(String(row.next_check_due_at)).getTime() <= nowMs;
   const [pointDetail, setPointDetail] = useState<RecordRow | null>(null);
   return <div className="hub-stack">
     <DailyRouteCard deliveries={deliveries} user={user} />
+    {user.role === "distributor" && awaitingPhoto.length > 0 && <ActionCard index="✓" title="Foto da aggiungere" text="Allega una foto a una consegna già registrata. La giacenza non cambia.">
+      <form onSubmit={(event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const fields = new FormData(form);
+        void run(async () => {
+          const file = fields.get("photo");
+          if (!(file instanceof File) || !file.size) throw new Error("Scegli la foto della consegna.");
+          const photo = await prepareDeliveryPhoto(file);
+          const upload = new FormData();
+          upload.set("deliveryId", String(fields.get("deliveryId") ?? ""));
+          upload.set("photo", photo, photo.name);
+          await request("/api/operations/photo-audits/attach", { method: "POST", body: upload });
+        }, "Foto allegata. Giacenza invariata.", form);
+      }}>
+        <label>Consegna già effettuata
+          <select name="deliveryId" required>
+            <option value="">Seleziona consegna</option>
+            {awaitingPhoto.map((row) => <option value={String(row.id)} key={String(row.id)}>{row.point_name ?? "Punto"} · {row.delivery_date} · {row.quantity} {row.unit}</option>)}
+          </select>
+        </label>
+        <PhotoPickerField capture={false} />
+        <button className="primary" disabled={busy}>Allega foto alla consegna</button>
+      </form>
+    </ActionCard>}
     {user.role === "distributor" && <DistributorPointsBoard userId={user.id} points={freeConfirmationPoints} deliveries={deliveries} deliveryChecks={data.deliveryChecks} photoAudits={data.photoAudits} busy={busy} run={run} submitPointRegistration={submitPointRegistration} submitRefill={submitPhotoAudit} submitDeliveryCheck={submitDeliveryCheck} submitAssignedDelivery={submitPhotoAudit} submitPointLocation={submitPointLocation} submitPhotoAuditReplace={submitPhotoAuditReplace} />}
     <div className="hub-two">
       {canManage && <ActionCard index="01" title="Punto distribuzione" text="Coordinate, capacità, stock e visibilità pubblica.">
@@ -651,6 +678,7 @@ function GeoAuditPanel({ data, user, users, clients, deliveries, busy, run, subm
         </form>
       </ActionCard>}
       {canManage && <BulkPhotoUploadCard users={users} distributionPoints={data.distributionPoints} busy={busy} onSubmit={submitBulkPhotoAudit} />}
+      {(user.role === "super_admin" || user.role === "admin") && <AdminDeclaredRefillCard points={data.distributionPoints} users={users} busy={busy} run={run} />}
     </div>
     <div className="hub-two">
       <DataCard title="Punti e stock" count={data.distributionPoints.length}>
@@ -684,6 +712,46 @@ function GeoAuditPanel({ data, user, users, clients, deliveries, busy, run, subm
     <DataCard title="Controlli ritiro" count={data.deliveryChecks.length}>{data.deliveryChecks.length ? data.deliveryChecks.map((row) => <div className="hub-list-row" key={String(row.id)}><div><strong>{row.point_name}</strong><small>{row.distributor_name ? `${row.distributor_name} · ` : ""}{when(row.created_at)} · distanza {row.geofence_distance_m ?? "—"} m</small></div><b>{row.quantity_found}/{row.quantity_left}</b><span className="module-status">prese {row.quantity_taken}</span></div>) : <MiniEmpty text="Nessun controllo di ritiro registrato." />}</DataCard>
     {pointDetail && <DistributionPointDetailModal point={pointDetail} canManage={canManage} busy={busy} run={run} onClose={() => setPointDetail(null)} />}
   </div>;
+}
+
+function AdminDeclaredRefillCard({ points, users, busy, run }: {
+  points: RecordRow[];
+  users: User[];
+  busy: boolean;
+  run: PanelProps["run"];
+}) {
+  const distributors = users.filter((user) => user.role === "distributor" && user.active !== 0 && user.island);
+  const sortedPoints = [...points].sort((a, b) => String(a.name).localeCompare(String(b.name), localeTag()));
+  const today = canaryDateKey();
+  return <ActionCard index="✓" title="Consegna già effettuata" text="Registrala senza foto per un distributore. Potrà allegarla in seguito alla stessa consegna.">
+    <form onSubmit={(event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const values = Object.fromEntries(new FormData(form));
+      void run(() => post("/api/operations/distribution-points/past-refill", values), "Consegna registrata · foto da aggiungere.", form);
+    }}>
+      <label>Punto di distribuzione
+        <select name="distributionPointId" required>
+          <option value="">Seleziona punto</option>
+          {sortedPoints.map((point) => <option key={String(point.id)} value={String(point.id)}>{point.name} · {point.island} · {point.location_status === "pending" ? point.area : point.address}</option>)}
+        </select>
+      </label>
+      <label>Distributore
+        <select name="distributorId" required>
+          <option value="">Seleziona Distributore</option>
+          {distributors.map((distributor) => <option key={distributor.id} value={distributor.id}>{distributor.name} · {distributor.island}</option>)}
+        </select>
+      </label>
+      <label>Data della consegna<input name="date" type="date" required max={today} defaultValue={today} /></label>
+      <div className="field-pair">
+        <label>Quantità<input name="quantity" type="number" min="1" max="1000000" required /></label>
+        <label>Unità<input name="unit" maxLength={30} defaultValue="copie" required /></label>
+      </div>
+      <label>Nota facoltativa<input name="notes" maxLength={300} /></label>
+      <p className="form-microcopy">L’isola del punto e il profilo del distributore non vengono modificati.</p>
+      <button className="primary" disabled={busy || !sortedPoints.length || !distributors.length}>Registra consegna senza foto</button>
+    </form>
+  </ActionCard>;
 }
 
 type PointDetail = {
@@ -765,7 +833,7 @@ function DistributionPointDetailModal({ point, canManage, busy, run, onClose }: 
           {auditId ? <PhotoAuditThumb auditId={auditId} size={52} /> : String(delivery.notes ?? "").startsWith("Rifornimento passato dichiarato") ? <span className="module-status" style={{ fontSize: 9, width: 52, textAlign: "center" }}>dichiarato</span> : <span className="ai-review" style={{ fontSize: 9, width: 52, textAlign: "center" }}>senza foto</span>}
           <div><strong>{day(delivery.completed_at ?? delivery.created_at)} · {delivery.quantity ?? 0} {delivery.unit ?? "copie"}</strong><small>{delivery.distributor_name ?? "Distributore"}{delivery.notes ? ` · ${String(delivery.notes).slice(0, 80)}` : ""}</small></div>
           <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
-            <span className={`delivery-status ${delivery.status}`}>{statusLabels[String(delivery.status)] ?? String(delivery.status)}</span>
+            <span className={`delivery-status ${delivery.status}`}>{delivery.status === "delivered" && !auditId ? "Consegnata · foto da aggiungere" : statusLabels[String(delivery.status)] ?? String(delivery.status)}</span>
             {auditId && <button type="button" className="table-action" disabled={busy} onClick={() => {
               if (window.confirm("Eliminare la foto di questo rifornimento? L'operazione non si può annullare.")) {
                 void run(reloadAfter(() => post("/api/operations/photo-audits/delete", { id: auditId })), "Foto eliminata.");
@@ -1340,7 +1408,7 @@ function ReportPanel({ data }: { data: Snapshot }) {
 
 type PanelProps = { data: Snapshot; user: User; busy: boolean; run: (action: () => Promise<unknown>, success: string, form?: HTMLFormElement) => Promise<void> };
 
-function PhotoPickerField({ name = "photo", required = true }: { name?: string; required?: boolean }) {
+function PhotoPickerField({ name = "photo", required = true, capture = true }: { name?: string; required?: boolean; capture?: boolean }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
@@ -1363,7 +1431,7 @@ function PhotoPickerField({ name = "photo", required = true }: { name?: string; 
   }
 
   return <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-    <input ref={inputRef} name={name} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" required={required} onChange={handleChange} />
+    <input ref={inputRef} name={name} type="file" accept="image/jpeg,image/png,image/webp" capture={capture ? "environment" : undefined} required={required} onChange={handleChange} />
     {previewUrl && <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
       <img src={previewUrl} alt="Anteprima foto scattata" style={{ width: 96, height: 96, objectFit: "cover", borderRadius: 8, border: "1px solid rgba(0,0,0,.15)" }} />
       <small style={{ color: "seagreen" }}>✓ Foto pronta per l'invio — controlla che sia quella giusta prima di inviare.</small>

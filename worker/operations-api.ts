@@ -153,6 +153,9 @@ export async function handleOperationsApi(
     if (url.pathname === "/api/operations/photo-audits" && request.method === "POST") {
       return await uploadPhotoAudit(request, env, user);
     }
+    if (url.pathname === "/api/operations/photo-audits/attach" && request.method === "POST") {
+      return await attachDeliveredPhoto(request, env, user);
+    }
     if (url.pathname === "/api/operations/delivery-checks" && request.method === "POST") {
       return await createDeliveryCheck(request, env, user);
     }
@@ -257,6 +260,11 @@ async function operationsSnapshot(env: RuntimeEnv, user: OperationsUser): Promis
     `SELECT p.id, p.delivery_id, p.distributor_user_id, u.name AS distributor_name, p.island, p.sha256, p.latitude_e6, p.longitude_e6, p.geofence_distance_m, p.status, p.quality_score, p.duplicate_of_audit_id, p.ai_model, p.ai_verdict, p.ai_result_json, p.watermark_text, p.created_at, p.reviewed_at FROM photo_audits p JOIN users u ON u.id = p.distributor_user_id WHERE 1 = 1${auditScope.sql} ORDER BY p.created_at DESC LIMIT 150`,
   ).bind(...auditScope.values).all()).results;
 
+  // An assignment to one distributor does not open up any other points on that island.
+  const deliveriesAwaitingPhoto = user.role === "distributor" ? (await env.DB.prepare(
+    "SELECT d.id, d.island, d.quantity, d.unit, COALESCE(d.scheduled_for, substr(d.completed_at, 1, 10), substr(d.created_at, 1, 10)) AS delivery_date, COALESCE(p.name, c.company_name, d.delivery_address) AS point_name FROM deliveries d LEFT JOIN distribution_points p ON p.id = d.distribution_point_id LEFT JOIN clients c ON c.id = d.client_id WHERE d.distributor_user_id = ? AND d.status = 'delivered' AND NOT EXISTS (SELECT 1 FROM photo_audits a WHERE a.delivery_id = d.id) ORDER BY delivery_date DESC, d.created_at DESC LIMIT 200",
+  ).bind(user.id).all()).results : [];
+
   const salesScope = isGlobalOperator(user) ? { sql: "", values: [] as string[] }
     : user.role === "sales_manager" ? { sql: " AND x.island = ?", values: [String(user.island)] }
       : { sql: " AND x.user_id = ?", values: [user.id] };
@@ -297,6 +305,7 @@ async function operationsSnapshot(env: RuntimeEnv, user: OperationsUser): Promis
     inventory,
     distributionPoints,
     photoAudits,
+    deliveriesAwaitingPhoto,
     deliveryChecks,
     salesCheckins,
     salesTasks,
@@ -746,7 +755,7 @@ async function getDistributionPointDetail(env: RuntimeEnv, pointId: string, user
     `SELECT dc.id, dc.delivery_id, dc.quantity_left, dc.quantity_found, dc.quantity_taken, dc.geofence_distance_m, dc.notes, dc.created_at, dc.distributor_user_id, u.name AS distributor_name FROM delivery_checks dc JOIN users u ON u.id = dc.distributor_user_id WHERE dc.distribution_point_id = ?${ownCheck} ORDER BY dc.created_at DESC`,
   ).bind(id, ...ownValues).all<{ quantity_taken: number; created_at: string }>()).results;
   const delivered = deliveries.filter((row) => row.status === "delivered");
-  const isDeclared = (row: Record<string, unknown>) => String(row.notes ?? "").startsWith(PAST_REFILL_NOTE);
+  const isDeclared = (row: Record<string, unknown>) => String(row.notes ?? "").startsWith(PAST_REFILL_PREFIX);
   const copiesDelivered = delivered.reduce((sum, row) => sum + Number(row.quantity ?? 0), 0);
   const copiesTaken = checks.reduce((sum, row) => sum + Number(row.quantity_taken ?? 0), 0);
   const refillDates = delivered.map((row) => row.completed_at ?? row.created_at).sort();
@@ -904,53 +913,64 @@ async function relocateDistributionPoint(request: Request, env: RuntimeEnv, user
   return json({ id: point.id, movedM });
 }
 
-const PAST_REFILL_NOTE = "Rifornimento passato dichiarato dal Distributore, senza foto.";
+const PAST_REFILL_PREFIX = "Rifornimento passato dichiarato";
+const PAST_REFILL_NOTE = `${PAST_REFILL_PREFIX} dal Distributore, senza foto.`;
+const ADMIN_REFILL_NOTE = `${PAST_REFILL_PREFIX} dall’amministrazione per il Distributore, senza foto.`;
 const PAST_REFILL_MAX_DAYS = 90;
 
 // Rifornimento già consegnato in passato e mai arrivato nel CRM: il distributore lo dichiara con data e copie,
 // senza foto né GPS. Resta riconoscibile come "dichiarato" nello storico e nei totali.
 async function registerPastRefill(request: Request, env: RuntimeEnv, user: OperationsUser): Promise<Response> {
-  if (user.role !== "distributor" || !user.island) throw new OperationsError(403, "not_allowed", "La registrazione di rifornimenti passati è riservata ai Distributori.");
+  const admin = isGlobalOperator(user);
+  if (!admin && (user.role !== "distributor" || !user.island)) throw new OperationsError(403, "not_allowed", "La registrazione è riservata ai Distributori e all’amministrazione.");
   const body = await readJson<Record<string, unknown>>(request);
   const pointId = clean(body.distributionPointId, 80);
   const quantity = positiveInt(body.quantity, 1_000_000);
   const unit = clean(body.unit, 30) || "copie";
   const date = clean(body.date, 10);
   const extraNote = cleanOptional(body.notes, 300);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T12:00:00Z`))) throw new OperationsError(400, "invalid_date", "Indica la data della consegna.");
+  const deliveredAt = new Date(`${date}T12:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(deliveredAt.getTime()) || deliveredAt.toISOString().slice(0, 10) !== date) {
+    throw new OperationsError(400, "invalid_date", "Indica la data della consegna.");
+  }
   const today = canaryDateKey(new Date());
   if (date > today) throw new OperationsError(400, "future_date", "La data non può essere nel futuro: per le consegne di oggi usa «Rifornisci» con la foto.");
   const oldest = canaryDateKey(new Date(Date.now() - PAST_REFILL_MAX_DAYS * 86_400_000));
   if (date < oldest) throw new OperationsError(400, "date_too_old", `Puoi registrare rifornimenti passati fino a ${PAST_REFILL_MAX_DAYS} giorni fa.`);
 
+  let distributorId = user.id;
+  if (admin) {
+    const distributor = await env.DB.prepare("SELECT id, island FROM users WHERE id = ? AND active = 1 AND role = 'distributor' LIMIT 1")
+      .bind(clean(body.distributorId, 80)).first<{ id: string; island: string | null }>();
+    if (!distributor?.island || !isIsland(distributor.island)) throw new OperationsError(400, "invalid_distributor", "Seleziona un Distributore attivo.");
+    distributorId = distributor.id;
+  }
   const point = await env.DB.prepare(
-    "SELECT p.id, p.client_id, p.name, p.island, p.address, p.created_at, p.public_visible, p.location_status, p.assigned_distributor_user_id, c.contact_name, c.email, c.phone FROM distribution_points p LEFT JOIN clients c ON c.id = p.client_id WHERE p.id = ? AND p.island = ? LIMIT 1",
-  ).bind(pointId, user.island).first<{ id: string; client_id: string | null; name: string; island: string; address: string; created_at: string; public_visible: number; location_status: string | null; assigned_distributor_user_id: string | null; contact_name: string | null; email: string | null; phone: string | null }>();
+    `SELECT p.id, p.client_id, p.name, p.island, p.address, p.created_at, p.public_visible, p.location_status, p.assigned_distributor_user_id, c.contact_name, c.email, c.phone FROM distribution_points p LEFT JOIN clients c ON c.id = p.client_id WHERE p.id = ?${admin ? "" : " AND p.island = ?"} LIMIT 1`,
+  ).bind(...(admin ? [pointId] : [pointId, user.island])).first<{ id: string; client_id: string | null; name: string; island: string; address: string; created_at: string; public_visible: number; location_status: string | null; assigned_distributor_user_id: string | null; contact_name: string | null; email: string | null; phone: string | null }>();
   const visible = point && (point.public_visible === 1 || (point.location_status === "pending" && point.assigned_distributor_user_id === user.id));
-  if (!point || !visible) throw new OperationsError(404, "point_not_found", "Scegli un punto di distribuzione valido per la tua isola.");
+  if (!point || (!admin && !visible)) throw new OperationsError(404, "point_not_found", "Scegli un punto di distribuzione valido.");
   const pointCreatedDay = canaryDateKey(new Date(point.created_at));
-  if (date < pointCreatedDay) throw new OperationsError(400, "before_point_created", `Il punto è stato registrato il ${pointCreatedDay.split("-").reverse().join("/")}: la data non può essere precedente.`);
-
-  const existing = await env.DB.prepare(
-    "SELECT id FROM deliveries WHERE distribution_point_id = ? AND distributor_user_id = ? AND scheduled_for = ? AND quantity = ? LIMIT 1",
-  ).bind(point.id, user.id, date, quantity).first<{ id: string }>();
-  if (existing) throw new OperationsError(409, "already_registered", `Risulta già un rifornimento di ${quantity} ${unit} il ${date.split("-").reverse().join("/")} per questo punto.`);
+  if (!admin && date < pointCreatedDay) throw new OperationsError(400, "before_point_created", `Il punto è stato registrato il ${pointCreatedDay.split("-").reverse().join("/")}: la data non può essere precedente.`);
 
   // La giacenza sale solo se dopo quella data non c'è stato un controllo di ritiro (che ha già contato le copie presenti).
   const lastCheck = await env.DB.prepare("SELECT MAX(created_at) AS at FROM delivery_checks WHERE distribution_point_id = ?").bind(point.id).first<{ at: string | null }>();
   const addToStock = !lastCheck?.at || canaryDateKey(new Date(lastCheck.at)) < date;
   const id = crypto.randomUUID();
   const nowIso = new Date().toISOString();
-  const completedAt = `${date}T12:00:00.000Z`;
-  const notes = extraNote ? `${PAST_REFILL_NOTE} ${extraNote}` : PAST_REFILL_NOTE;
-  await env.DB.batch([
+  const completedAt = deliveredAt.toISOString();
+  const note = admin ? ADMIN_REFILL_NOTE : PAST_REFILL_NOTE;
+  const notes = extraNote ? `${note} ${extraNote}` : note;
+  // Check for duplicates and increment stock in the same transaction, including concurrent submissions.
+  const [inserted] = await env.DB.batch([
     env.DB.prepare(
-      "INSERT INTO deliveries (id, client_id, distributor_user_id, distribution_point_id, island, status, quantity, unit, scheduled_for, delivery_contact_name, delivery_contact_email, delivery_contact_phone, delivery_address, notes, version, created_by, completed_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'delivered', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
-    ).bind(id, point.client_id, user.id, point.id, point.island, quantity, unit, date, point.contact_name, point.email, point.phone, point.address, notes, user.id, completedAt, nowIso, nowIso),
-    ...(addToStock ? [env.DB.prepare("UPDATE distribution_points SET stock = stock + ?, updated_at = ? WHERE id = ?").bind(quantity, nowIso, point.id)] : []),
+      "INSERT INTO deliveries (id, client_id, distributor_user_id, distribution_point_id, island, status, quantity, unit, scheduled_for, delivery_contact_name, delivery_contact_email, delivery_contact_phone, delivery_address, notes, version, created_by, completed_at, created_at, updated_at) SELECT ?, ?, ?, ?, ?, 'delivered', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM deliveries WHERE distribution_point_id = ? AND distributor_user_id = ? AND scheduled_for = ? AND quantity = ?)",
+    ).bind(id, point.client_id, distributorId, point.id, point.island, quantity, unit, date, point.contact_name, point.email, point.phone, point.address, notes, user.id, completedAt, nowIso, nowIso, point.id, distributorId, date, quantity),
+    ...(addToStock ? [env.DB.prepare("UPDATE distribution_points SET stock = stock + ?, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM deliveries WHERE id = ?)").bind(quantity, nowIso, point.id, id)] : []),
   ]);
-  await appendOperationsAudit(env, request, user, "delivery.past_refill_registered", "delivery", id, { pointId: point.id, pointName: point.name, date, quantity, unit, addedToStock: addToStock, withoutPhoto: true });
-  return json({ id, date, quantity, unit, addedToStock: addToStock }, 201);
+  if (Number(inserted.meta.changes ?? 0) !== 1) throw new OperationsError(409, "already_registered", `Risulta già un rifornimento di ${quantity} ${unit} il ${date.split("-").reverse().join("/")} per questo punto.`);
+  await appendOperationsAudit(env, request, user, "delivery.past_refill_registered", "delivery", id, { pointId: point.id, pointName: point.name, distributorId, onBehalfOfDistributor: admin, date, quantity, unit, addedToStock: addToStock, withoutPhoto: true });
+  return json({ id, distributorId, date, quantity, unit, addedToStock: addToStock }, 201);
 }
 
 async function createDeliveryCheck(request: Request, env: RuntimeEnv, user: OperationsUser): Promise<Response> {
@@ -1007,17 +1027,67 @@ async function createDeliveryCheck(request: Request, env: RuntimeEnv, user: Oper
   return json({ id, quantityLeft, quantityFound, quantityTaken, geofenceDistanceM: distanceM, nextCheckDueAt }, 201);
 }
 
-async function uploadPhotoAudit(request: Request, env: RuntimeEnv, user: OperationsUser): Promise<Response> {
-  if (!env.BUCKET) throw new OperationsError(503, "storage_missing", "Archivio fotografico non configurato.");
-  if (!["super_admin", "admin", "sales_manager", "distributor"].includes(user.role)) throw new OperationsError(403, "not_allowed", "Non puoi caricare verifiche fotografiche.");
+async function readDeliveryPhoto(request: Request): Promise<{ form: FormData; photo: File }> {
   const length = Number(request.headers.get("content-length") ?? 0);
   if (length > MAX_PHOTO_BYTES + 256_000) throw new OperationsError(413, "photo_too_large", "La foto supera 8 MB.");
-  if (!(request.headers.get("content-type") ?? "").includes("multipart/form-data")) throw new OperationsError(415, "form_required", "Invia una foto con coordinate.");
+  if (!(request.headers.get("content-type") ?? "").includes("multipart/form-data")) throw new OperationsError(415, "form_required", "Carica una foto valida.");
   const form = await request.formData();
   const photo = form.get("photo");
   if (!(photo instanceof File) || photo.size === 0 || photo.size > MAX_PHOTO_BYTES || !["image/jpeg", "image/png", "image/webp"].includes(photo.type)) {
     throw new OperationsError(400, "invalid_photo", "Carica una foto JPG, PNG o WebP fino a 8 MB.");
   }
+  return { form, photo };
+}
+
+async function attachDeliveredPhoto(request: Request, env: RuntimeEnv, user: OperationsUser): Promise<Response> {
+  if (user.role !== "distributor") throw new OperationsError(403, "not_allowed", "Puoi aggiungere foto solo alle tue consegne.");
+  if (!env.BUCKET) throw new OperationsError(503, "storage_missing", "Archivio fotografico non configurato.");
+  const { form, photo } = await readDeliveryPhoto(request);
+  const deliveryId = clean(form.get("deliveryId"), 80);
+  const delivery = await env.DB.prepare(
+    "SELECT d.id, d.island, d.quantity, d.unit, p.name AS point_name, p.address AS point_address, p.location_status, p.latitude_e6, p.longitude_e6 FROM deliveries d LEFT JOIN distribution_points p ON p.id = d.distribution_point_id WHERE d.id = ? AND d.distributor_user_id = ? AND d.status = 'delivered' LIMIT 1",
+  ).bind(deliveryId, user.id).first<{ id: string; island: string; quantity: number; unit: string; point_name: string | null; point_address: string | null; location_status: string | null; latitude_e6: number | null; longitude_e6: number | null }>();
+  if (!delivery) throw new OperationsError(404, "delivery_not_found", "Consegna effettuata non disponibile.");
+  const findAttachment = () => env.DB.prepare("SELECT id, status FROM photo_audits WHERE delivery_id = ? LIMIT 1")
+    .bind(delivery.id).first<{ id: string; status: string }>();
+  const previous = await findAttachment();
+  if (previous) return json({ ...previous, deliveryId: delivery.id, alreadyAttached: true });
+
+  const bytes = await photo.arrayBuffer();
+  const digest = await sha256(bytes);
+  const duplicate = await env.DB.prepare("SELECT id FROM photo_audits WHERE sha256 = ? ORDER BY created_at DESC LIMIT 1").bind(digest).first<{ id: string }>();
+  const now = new Date().toISOString();
+  const id = crypto.randomUUID();
+  const review = photoReviewForUploader(user.role, user.id, now);
+  const analysis = await analyzeDeliveryPhoto(env, bytes, photo.type, {
+    quantity: delivery.quantity, unit: delivery.unit, pointName: delivery.point_name,
+    pointAddress: delivery.point_address, geofenceDistanceM: null, exactDuplicate: Boolean(duplicate),
+  }, null);
+  // The legacy coordinate columns are required. Store the point reference (or no-reference
+  // sentinel) with explicit provenance; this is not the phone's GPS or a check-in.
+  const pointReference = delivery.location_status === "complete" && delivery.latitude_e6 !== null && delivery.longitude_e6 !== null;
+  const locationSource = pointReference ? "point_reference" : "not_recorded";
+  const watermarkText = `CRMVLC | FOTO AGGIUNTA DOPO LA CONSEGNA | GPS non verificato | ${now} | ${digest.slice(0, 12)}`;
+  const key = `distribution-audit/${delivery.island}/${now.slice(0, 10)}/${id}.${extensionFor(photo.type)}`;
+  await env.BUCKET.put(key, bytes, { httpMetadata: { contentType: photo.type, cacheControl: "private, no-store" }, customMetadata: { sha256: digest, watermark: watermarkText, deliveryId: delivery.id, locationSource } });
+  const result = await env.DB.prepare(
+    "INSERT INTO photo_audits (id, delivery_id, distributor_user_id, island, r2_key, sha256, latitude_e6, longitude_e6, geofence_distance_m, status, quality_score, duplicate_of_audit_id, ai_model, ai_verdict, ai_result_json, watermark_text, reviewed_by, reviewed_at, created_at) SELECT ?, d.id, d.distributor_user_id, d.island, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM deliveries d WHERE d.id = ? AND d.distributor_user_id = ? AND d.status = 'delivered' AND NOT EXISTS (SELECT 1 FROM photo_audits a WHERE a.delivery_id = d.id)",
+  ).bind(id, key, digest, pointReference ? delivery.latitude_e6 : 0, pointReference ? delivery.longitude_e6 : 0, review.status, analysis.qualityScore, duplicate?.id ?? null, analysis.model, analysis.verdict, JSON.stringify({ ...analysis, attachedAfterDelivery: true, locationSource }), watermarkText, review.reviewedBy, review.reviewedAt, now, delivery.id, user.id).run();
+  if (Number(result.meta.changes ?? 0) !== 1) {
+    await env.BUCKET.delete(key).catch(() => undefined);
+    const existing = await findAttachment();
+    if (existing) return json({ ...existing, deliveryId: delivery.id, alreadyAttached: true });
+    throw new OperationsError(409, "delivery_changed", "La consegna è stata modificata. Aggiorna l’elenco e riprova.");
+  }
+  // No delivery row, distribution point, stock, or check schedule changes when attaching evidence.
+  await appendOperationsAudit(env, request, user, "photo_audit.attached_to_delivery", "photo_audit", id, { deliveryId: delivery.id, attachedAfterDelivery: true, locationSource, autoApproved: review.autoApproved });
+  return json({ id, deliveryId: delivery.id, status: review.status, alreadyAttached: false }, 201);
+}
+
+async function uploadPhotoAudit(request: Request, env: RuntimeEnv, user: OperationsUser): Promise<Response> {
+  if (!env.BUCKET) throw new OperationsError(503, "storage_missing", "Archivio fotografico non configurato.");
+  if (!["super_admin", "admin", "sales_manager", "distributor"].includes(user.role)) throw new OperationsError(403, "not_allowed", "Non puoi caricare verifiche fotografiche.");
+  const { form, photo } = await readDeliveryPhoto(request);
   const bytes = await photo.arrayBuffer();
   const digest = await sha256(bytes);
   // Idempotenza: la stessa foto inviata due volte dallo stesso distributore (doppio tocco, reinvio dalla coda offline)

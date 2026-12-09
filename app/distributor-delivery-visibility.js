@@ -1,5 +1,6 @@
 const CANARY_TIME_ZONE = "Atlantic/Canary";
 
+/** @param {Date | string | number} [value] */
 export function canaryDateKey(value = new Date()) {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return "";
@@ -11,6 +12,12 @@ export function canaryDateKey(value = new Date()) {
   }).format(date);
 }
 
+/**
+ * @template {{ status: string, completed_at?: string | null, created_at?: string | null }} T
+ * @param {T[]} deliveries
+ * @param {Date} [now]
+ * @returns {T[]}
+ */
 export function deliveredToday(deliveries, now = new Date()) {
   const today = canaryDateKey(now);
   return deliveries

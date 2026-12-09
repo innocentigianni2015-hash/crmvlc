@@ -2,6 +2,7 @@
 
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { type UiLocale, usePlatformLanguage } from "./i18n";
+import { CollaboratorCommissions, commissionCopy } from "./collaborator-commissions";
 import "./collaborator-profile.css";
 
 type Asset = "portrait" | "document" | "document_back";
@@ -193,12 +194,15 @@ function useProfileActions(copy: Copy, setDetail: (value: ProfileData) => void) 
   return { busy, notice, failure, run };
 }
 
-export function CollaboratorProfile({ offline, onEditAccount }: { offline: boolean; onEditAccount: () => void }) {
+export function CollaboratorProfile({ offline, onEditAccount, showIdentity = true, showCommissions = false }: { offline: boolean; onEditAccount: () => void; showIdentity?: boolean; showCommissions?: boolean }) {
   const { locale } = usePlatformLanguage();
   const copy = COPY[locale];
   return <section className="ops-page collaborator-page" data-i18n-lock={locale}>
-    <SectionHeading title={copy.myProfile} subtitle={copy.sub} copy={copy} />
-    {offline ? <div className="data-card collaborator-body">{copy.offline}</div> : <SelfProfile copy={copy} locale={locale} onEditAccount={onEditAccount} />}
+    <SectionHeading title={copy.myProfile} subtitle={showIdentity ? copy.sub : commissionCopy[locale].intro} copy={copy} />
+    {offline ? <div className="data-card collaborator-body">{copy.offline}</div> : <div className="collaborator-stack">
+      {showIdentity ? <SelfProfile copy={copy} locale={locale} onEditAccount={onEditAccount} /> : <button type="button" className="secondary" onClick={onEditAccount}>{copy.editAccount}</button>}
+      {showCommissions && <CollaboratorCommissions />}
+    </div>}
   </section>;
 }
 
@@ -348,16 +352,16 @@ function AssetPreview({ path, label, copy, onOpened }: { path: string; label: st
   </div>;
 }
 
-export function CollaboratorReviews({ offline }: { offline: boolean }) {
+export function CollaboratorReviews({ offline, showIdentity = true, showCommissions = false }: { offline: boolean; showIdentity?: boolean; showCommissions?: boolean }) {
   const { locale } = usePlatformLanguage();
   const copy = COPY[locale];
   return <section className="ops-page collaborator-page" data-i18n-lock={locale}>
-    <SectionHeading title={copy.review} subtitle={copy.reviewSub} copy={copy} />
-    {offline ? <div className="data-card collaborator-body">{copy.offline}</div> : <ReviewDirectory copy={copy} locale={locale} />}
+    <SectionHeading title={copy.review} subtitle={showIdentity ? copy.reviewSub : commissionCopy[locale].title} copy={copy} />
+    {offline ? <div className="data-card collaborator-body">{copy.offline}</div> : <ReviewDirectory copy={copy} locale={locale} showIdentity={showIdentity} showCommissions={showCommissions} />}
   </section>;
 }
 
-function ReviewDirectory({ copy, locale }: { copy: Copy; locale: UiLocale }) {
+function ReviewDirectory({ copy, locale, showIdentity, showCommissions }: { copy: Copy; locale: UiLocale; showIdentity: boolean; showCommissions: boolean }) {
   const [list, setList] = useState<ReviewList | null>(null);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
@@ -373,7 +377,16 @@ function ReviewDirectory({ copy, locale }: { copy: Copy; locale: UiLocale }) {
     return () => controller.abort();
   }, [copy, page, search, selected, revision]);
 
-  if (selected) return <ReviewDetail key={selected} id={selected} locale={locale} copy={copy} close={() => { setSelected(null); setList(null); }} />;
+  if (selected) {
+    const user = list?.users.find((member) => member.id === selected);
+    const close = () => { setSelected(null); setList(null); };
+    return <div key={selected} className="collaborator-stack">
+      {showIdentity ? <ReviewDetail id={selected} locale={locale} copy={copy} close={close} /> : <article className="data-card">
+        <div className="card-head"><div><h2>{user?.name || copy.review}</h2><p>{user?.email}</p></div><button type="button" className="secondary" onClick={close}>{copy.backToList}</button></div>
+      </article>}
+      {showCommissions && <CollaboratorCommissions reviewerTarget={selected} />}
+    </div>;
+  }
   return <article className="data-card">
     <div className="collaborator-body">
       <form className="collaborator-search" onSubmit={(event) => {
@@ -387,8 +400,8 @@ function ReviewDirectory({ copy, locale }: { copy: Copy; locale: UiLocale }) {
       {list && !list.users.length && <p>{copy.empty}</p>}
       {list?.users.map((user) => <div className="collaborator-list-row" key={user.id}>
         <div><strong>{user.name}</strong><small>{user.email} · {roleTitle(user.role, locale)}{user.island ? ` · ${user.island}` : ""}</small>
-          <small>{!user.active ? copy.inactive : !user.has_document ? copy.noDoc : copy.document}</small></div>
-        <StatusPill status={user.status} copy={copy} />
+          {(!user.active || showIdentity) && <small>{!user.active ? copy.inactive : !user.has_document ? copy.noDoc : copy.document}</small>}</div>
+        {showIdentity ? <StatusPill status={user.status} copy={copy} /> : <span aria-hidden="true" />}
         <button type="button" className="secondary" onClick={() => setSelected(user.id)} aria-label={`${copy.view} · ${user.name}`}>{copy.view}</button>
       </div>)}
       {(page > 1 || list?.hasMore) && <div className="collaborator-search"><button type="button" className="secondary" disabled={page === 1} onClick={() => { setList(null); setPage(page - 1); }}>{copy.previous}</button>

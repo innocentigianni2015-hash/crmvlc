@@ -55,6 +55,17 @@ export const collaboratorProfileAssets = sqliteTable("collaborator_profile_asset
   createdAt: text("created_at").notNull(),
 }, (table) => [primaryKey({ columns: [table.userId, table.kind] })]);
 
+export const collaboratorCommissionDetails = sqliteTable("collaborator_commission_details", {
+  userId: text("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }),
+  revision: text("revision").notNull(),
+  iv: blob("iv", { mode: "buffer" }).notNull(),
+  ciphertext: blob("ciphertext", { mode: "buffer" }).notNull(),
+  noticePath: text("notice_path").notNull(),
+  verifiedAt: text("verified_at"),
+  verifiedBy: text("verified_by").references(() => users.id, { onDelete: "set null" }),
+  updatedAt: text("updated_at").notNull(),
+});
+
 export const authChallenges = sqliteTable("auth_challenges", {
   id: text("id").primaryKey(),
   email: text("email").notNull(),

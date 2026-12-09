@@ -11,7 +11,7 @@ const { outputText } = ts.transpileModule(await readFile(sourceUrl, "utf8"), {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 });
 const workerModule = outputText.replace(/from "(\.\/[^"\n]+)"/g, (_match, path) => `from "${new URL(path, sourceUrl)}"`);
-const { handleCollaboratorProfileApi, collaboratorProfilesConfigured } = await import(`data:text/javascript;base64,${Buffer.from(workerModule).toString("base64")}`);
+const { handleCollaboratorProfileApi, collaboratorProfilesConfigured, collaboratorCommissionsConfigured } = await import(`data:text/javascript;base64,${Buffer.from(workerModule).toString("base64")}`);
 
 const migrationsUrl = new URL("../drizzle/", import.meta.url);
 const migrations = await Promise.all((await readdir(migrationsUrl))
@@ -24,6 +24,19 @@ const date = "2026-01-03T11:00:00.000Z";
 const notice = "/privacy/collaboratori-test";
 const self = "/api/collaborator-profile";
 const adminApi = "/api/admin/collaborator-profiles";
+const commissionApi = `${self}/commissions`;
+const commissionNotice = "/privacy/commissioni-v1";
+
+// Test-only IBANs: impossible Spanish bank code 0000, with checksum for the validator.
+function testIban(suffix) {
+  const bban = `0000000000000000000${suffix}`;
+  return `ES${String(98n - BigInt(`${bban}142800`) % 97n).padStart(2, "0")}${bban}`;
+}
+const commissions = {
+  address: { street: "Calle Inventada 123", postcode: "35500", city: "Arrecife", country: "España" },
+  holder: "Persona Inventada",
+  iban: testIban(1),
+};
 
 function identity(id, role) {
   return { id, role, active: 1, impersonation: null, sessionActor: { id, role, totp_verified_at: role === "super_admin" ? date : null } };
@@ -68,6 +81,7 @@ function fixture(t) {
       },
     },
     COLLABORATOR_ASSET_KEY: "ab".repeat(32),
+    COLLABORATOR_IDENTITY_ENABLED: "1",
     COLLABORATOR_PRIVACY_NOTICE_PATH: notice,
   };
   const api = (path, actor = sales, init) => handleCollaboratorProfileApi(new Request(`https://crm.example.test${path}`, init), env, actor,
@@ -82,6 +96,10 @@ function fixture(t) {
   const upload = (kind, version, actor = sales, body = jpeg, headers = {}) => api(`${self}/assets/${kind}`, actor, {
     method: "PUT", body, headers: { "if-match": `"${version}"`, "content-type": "image/jpeg", "x-profile-notice": notice, ...headers },
   });
+  const saveCommissions = (revision, values = commissions, user = sales, path = commissionNotice) => api(commissionApi, user, {
+    method: "PATCH", body: JSON.stringify(values),
+    headers: { "content-type": "application/json", "if-match": `"${revision}"`, "x-profile-notice": path },
+  });
   async function submit(actor = sales, includeBack = true) {
     await expect(json(self, actor, "PATCH", 0, { name: "Ana María Pérez de Prueba" }), 201);
     await expect(upload("portrait", 1, actor), 201);
@@ -91,7 +109,7 @@ function fixture(t) {
     return (await result.json()).profile.version;
   }
   const reviewerPath = `${adminApi}/${sales.id}`;
-  return { db, env, api, json, upload, submit, reviewerPath };
+  return { db, env, api, json, upload, submit, reviewerPath, saveCommissions };
 }
 
 async function expect(promise, status) {
@@ -109,8 +127,110 @@ test("profiles are not configured by default and do not accept a generic or exte
     await expect(api(self), 404);
   }
   env.COLLABORATOR_PRIVACY_NOTICE_PATH = notice;
+  env.COLLABORATOR_IDENTITY_ENABLED = "0";
+  assert.equal(collaboratorProfilesConfigured(env), false);
+  await expect(api(self), 404);
+  env.COLLABORATOR_IDENTITY_ENABLED = "1";
   env.COLLABORATOR_ASSET_KEY = "not-a-real-key";
   await expect(api(self), 404);
+});
+
+test("commission details can be configured independently of ID documents and require direct personal access", async (t) => {
+  const { api, env, reviewerPath, saveCommissions } = fixture(t);
+  await expect(api(commissionApi), 404);
+  env.COLLABORATOR_COMMISSION_KEY = env.COLLABORATOR_ASSET_KEY;
+  assert.equal(collaboratorCommissionsConfigured(env), false);
+  env.COLLABORATOR_COMMISSION_KEY = "47".repeat(32);
+  env.COLLABORATOR_PRIVACY_NOTICE_PATH = "";
+  assert.equal(collaboratorCommissionsConfigured(env), true);
+  assert.equal(collaboratorProfilesConfigured(env), false);
+  assert.deepEqual(await (await expect(api(commissionApi), 200)).json(), { notice: commissionNotice, details: null });
+  await expect(api(self), 404);
+  await expect(api(commissionApi, manager), 403);
+  await expect(api(commissionApi, impersonation), 403);
+  await expect(api(`${reviewerPath}/commissions`, distributor), 403);
+  await expect(api(`${reviewerPath}/commissions`, admin), 403);
+  await expect(api(`${reviewerPath}/commissions`, oldSession), 403);
+  await expect(api(commissionApi, sales, { headers: { "sec-fetch-site": "cross-site" } }), 403);
+  await expect(saveCommissions("new", commissions, sales, "/privacy"), 400);
+  await expect(saveCommissions("new", { ...commissions, iban: `${commissions.iban.slice(0, -1)}9` }), 400);
+  await expect(saveCommissions("new", { ...commissions, iban: "1234567890123456" }), 400);
+  await expect(saveCommissions("new", { ...commissions, address: { city: "Testtown" } }), 400);
+  await expect(saveCommissions("new", { ...commissions, userId: distributor.id }), 201);
+  assert.equal((await (await expect(api(commissionApi, distributor), 200)).json()).details, null);
+  await expect(saveCommissions("new", { ...commissions, iban: testIban(2) }, distributor), 201);
+});
+
+test("commissions are encrypted, omitted from existing profile and directory, and masked for the owner", async (t) => {
+  const { api, json, env, db, saveCommissions, reviewerPath } = fixture(t);
+  env.COLLABORATOR_COMMISSION_KEY = "47".repeat(32);
+  const saved = await expect(saveCommissions("new", { ...commissions, iban: commissions.iban.replace(/.{4}/g, "$& ") }), 201);
+  assert.match(saved.headers.get("cache-control"), /no-store/);
+  const body = await saved.json();
+  assert.deepEqual(body.details.address, commissions.address);
+  assert.equal(body.details.maskedIban, `ES •••• ${commissions.iban.slice(-4)}`);
+  assert.equal(body.details.verifiedAt, null);
+  assert.equal("iban" in body.details, false);
+  const record = db.prepare("SELECT * FROM collaborator_commission_details WHERE user_id = ?").get(sales.id);
+  assert.equal(record.iv.byteLength, 12);
+  assert.equal(record.notice_path, commissionNotice);
+  for (const secret of [commissions.iban, commissions.holder, commissions.address.street]) {
+    assert.ok(!Buffer.from(record.ciphertext).includes(Buffer.from(secret, "utf8")));
+    assert.ok(!(await (await expect(api(self), 200)).text()).includes(secret));
+    assert.ok(!(await (await expect(json(adminApi, superAdmin, "POST", 0), 200)).text()).includes(secret));
+  }
+  await expect(json(`${commissionApi}/reveal`, sales, "POST", body.details.revision), 404);
+  const manualAccess = await expect(json(`${reviewerPath}/commissions/reveal`, superAdmin, "POST", body.details.revision), 200);
+  assert.match(manualAccess.headers.get("cache-control"), /no-store/);
+  assert.equal((await manualAccess.json()).iban, commissions.iban);
+  const logs = JSON.stringify(db.prepare("SELECT payload_json FROM audit_events WHERE action LIKE 'collaborator_commissions.%'").all());
+  for (const secret of [commissions.address.street, commissions.holder, commissions.iban]) assert.ok(!logs.includes(secret));
+});
+
+test("the Super Admin must open the relevant revision before recording a check; changing bank details invalidates it", async (t) => {
+  const { api, json, env, saveCommissions, reviewerPath } = fixture(t);
+  env.COLLABORATOR_COMMISSION_KEY = "47".repeat(32);
+  const base = `${reviewerPath}/commissions`;
+  const saved = await (await expect(saveCommissions("new"), 201)).json();
+  const previous = saved.details.revision;
+  await expect(json(`${base}/verify`, superAdmin, "POST", previous, { confirmed: true }), 409);
+  await expect(json(`${base}/reveal`, superAdmin, "POST", previous), 200);
+  await expect(json(`${base}/verify`, superAdmin, "POST", previous, { confirmed: false }), 400);
+  const verified = await (await expect(json(`${base}/verify`, superAdmin, "POST", previous, { confirmed: true }), 200)).json();
+  assert.ok(verified.details.verifiedAt);
+  const updatedAddress = { ...commissions, address: { ...commissions.address, street: "Calle De Prueba 45" }, iban: "" };
+  const address = await (await expect(saveCommissions(previous, updatedAddress), 200)).json();
+  assert.equal(address.details.verifiedAt, verified.details.verifiedAt);
+  assert.notEqual(address.details.revision, previous);
+  await expect(saveCommissions(address.details.revision, { ...updatedAddress, holder: "Nueva Persona de Prueba" }), 400);
+  const changed = await (await expect(saveCommissions(address.details.revision, { ...updatedAddress, iban: testIban(2) }), 200)).json();
+  assert.equal(changed.details.verifiedAt, null);
+  await expect(json(`${base}/reveal`, superAdmin, "POST", previous), 409);
+  await expect(json(`${base}/verify`, superAdmin, "POST", previous, { confirmed: true }), 409);
+  await expect(json(`${base}/verify`, superAdmin, "POST", changed.details.revision, { confirmed: true }), 409);
+  assert.equal((await (await expect(api(commissionApi), 200)).json()).details.maskedIban, `ES •••• ${testIban(2).slice(-4)}`);
+});
+
+test("after offboarding the independent commission record can be found and deleted without touching the account", async (t) => {
+  const { api, json, db, env, saveCommissions, reviewerPath } = fixture(t);
+  env.COLLABORATOR_COMMISSION_KEY = "47".repeat(32);
+  env.COLLABORATOR_ASSET_KEY = "";
+  const saved = await (await expect(saveCommissions("new"), 201)).json();
+  const target = `${reviewerPath}/commissions`;
+  const rev = saved.details.revision;
+  db.prepare("UPDATE users SET active = 0 WHERE id = ?").run(sales.id);
+  const list = await (await expect(json(adminApi, superAdmin, "POST", 0), 200)).json();
+  assert.equal(list.users.find((u) => u.id === sales.id).active, 0);
+  await expect(api(commissionApi, { ...sales, active: 0 }), 403);
+  await expect(json(target, admin, "DELETE", rev, { confirmed: true }), 403);
+  await expect(json(target, superAdmin, "DELETE", rev, { confirmed: false }), 400);
+  await expect(json(target, superAdmin, "DELETE", "new", { confirmed: true }), 409);
+  assert.equal((await (await expect(json(target, superAdmin, "DELETE", rev, { confirmed: true }), 200)).json()).details, null);
+  assert.equal(db.prepare("SELECT count(*) AS amount FROM collaborator_commission_details").get().amount, 0);
+  assert.ok(db.prepare("SELECT id FROM users WHERE id = ?").get(sales.id));
+  const event = db.prepare("SELECT actor_user_id, payload_json FROM audit_events WHERE action = 'collaborator_commissions.deleted'").get();
+  assert.equal(event.actor_user_id, superAdmin.id);
+  assert.equal(event.payload_json, "{}");
 });
 
 test("each eligible account has only its own profile, with no access from impersonation, other roles or cross-site", async (t) => {

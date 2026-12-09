@@ -54,3 +54,16 @@ test("renders the trilingual sales application page", async () => {
   assert.match(body, /Candidatura comercial/);
   assert.match(body, /Enviar candidatura/);
 });
+
+test("publishes the commission notice and the policy agreed for residency and bank details", async () => {
+  const { default: worker } = await import(new URL("../dist/server/index.js", import.meta.url).href);
+  const response = await worker.fetch(new Request("http://localhost/privacy/commissioni-v1", { headers: { accept: "text/html" } }), {
+    ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) },
+  }, { waitUntil() {}, passThroughOnException() {} });
+  const html = await response.text();
+  assert.equal(response.status, 200);
+  assert.match(html, /Datos de domicilio y pago de comisiones/);
+  assert.match(html, /hasta que termine la colaboración y se haya liquidado la última comisión/);
+  assert.match(html, /coordina|IBAN/);
+  assert.match(html, /Conserviamo i dati fino alla fine della collaborazione e al saldo dell’ultima commissione/);
+});

@@ -36,7 +36,7 @@ import { handlePasswordAuth, sendUserInvitation } from "./password-auth.js";
 import { createImpersonationToken, verifyImpersonationToken } from "./impersonation.js";
 import { canaryDateKey, canaryLocalToIso, oneHourAfter } from "./podcast-scheduling.js";
 import { handleHelpApi, loadHelpBootstrap } from "./help-assistant.js";
-import { collaboratorProfilesConfigured, handleCollaboratorProfileApi } from "./collaborator-profile.js";
+import { collaboratorCommissionsConfigured, collaboratorProfilesConfigured, handleCollaboratorProfileApi } from "./collaborator-profile.js";
 
 type RuntimeEnv = Env & {
   AI?: Ai;
@@ -47,7 +47,9 @@ type RuntimeEnv = Env & {
   DEMO_EMAIL?: string;
   DEMO_PASSWORD?: string;
   COLLABORATOR_ASSET_KEY?: string;
+  COLLABORATOR_IDENTITY_ENABLED?: string;
   COLLABORATOR_PRIVACY_NOTICE_PATH?: string;
+  COLLABORATOR_COMMISSION_KEY?: string;
 };
 
 type UserRow = {
@@ -1087,6 +1089,7 @@ async function bootstrap(user: AuthenticatedUser, env: RuntimeEnv): Promise<Resp
     salesApplications,
     help,
     collaboratorProfilesEnabled: collaboratorProfilesConfigured(env),
+    collaboratorCommissionsEnabled: collaboratorCommissionsConfigured(env),
     demoMode: isDemoEnabled(env) && user.email === normalizeEmail(env.DEMO_EMAIL),
   });
 }

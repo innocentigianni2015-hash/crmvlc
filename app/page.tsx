@@ -91,6 +91,7 @@ type Bootstrap = {
   impersonationUsers?: User[];
   help?: HelpBootstrap;
   collaboratorProfilesEnabled?: boolean;
+  collaboratorCommissionsEnabled?: boolean;
 };
 
 const ISLANDS = ["Tenerife", "Gran Canaria", "Lanzarote", "Fuerteventura", "La Palma"];
@@ -387,7 +388,7 @@ export default function Home() {
 
   const sessionActor = data.sessionActor ?? data.user;
   const effectiveRole = data.user.role;
-  const directProfileSession = data.collaboratorProfilesEnabled && !data.demoMode && !data.impersonation && sessionActor.id === data.user.id;
+  const directProfileSession = (data.collaboratorProfilesEnabled || data.collaboratorCommissionsEnabled) && !data.demoMode && !data.impersonation && sessionActor.id === data.user.id;
   const canOpenCollaboratorProfile = directProfileSession && (effectiveRole === "sales" || effectiveRole === "distributor");
   const canReviewCollaborators = directProfileSession && effectiveRole === "super_admin";
   const helpData: HelpBootstrap = data.help ?? {
@@ -576,8 +577,8 @@ export default function Home() {
         {active === "admin" && ["super_admin", "admin"].includes(data.user.role) && <AdminPanel data={data} refresh={refresh} notify={notify} />}
         {active === "applications" && ["super_admin", "admin"].includes(data.user.role) && <ApplicationsPanel applications={data.salesApplications ?? []} refresh={refresh} notify={notify} />}
         {active === "audit" && data.user.role === "super_admin" && <AuditPanel events={data.audit} emails={data.emailOutbox} refresh={refresh} notify={notify} />}
-        {active === "my_profile" && canOpenCollaboratorProfile && <CollaboratorProfile key={`${data.user.id}:${accountRevision}`} offline={offlineMode} onEditAccount={() => setProfileModal(true)} />}
-        {active === "collaborator_reviews" && canReviewCollaborators && <CollaboratorReviews key={sessionActor.id} offline={offlineMode} />}
+        {active === "my_profile" && canOpenCollaboratorProfile && <CollaboratorProfile key={`${data.user.id}:${accountRevision}`} offline={offlineMode} onEditAccount={() => setProfileModal(true)} showIdentity={!!data.collaboratorProfilesEnabled} showCommissions={!!data.collaboratorCommissionsEnabled} />}
+        {active === "collaborator_reviews" && canReviewCollaborators && <CollaboratorReviews key={sessionActor.id} offline={offlineMode} showIdentity={!!data.collaboratorProfilesEnabled} showCommissions={!!data.collaboratorCommissionsEnabled} />}
         {active === "podcast" && data.user.role !== "distributor" && <PodcastCalendar data={data} refresh={refresh} notify={notify} />}
         {active === "help" && <HelpPage user={data.user} help={helpData} offline={offlineMode} refresh={refresh} notify={notify} onNavigate={navigateFromHelp} />}
         <footer className="platform-owner">{platformOwnership(locale)}</footer>

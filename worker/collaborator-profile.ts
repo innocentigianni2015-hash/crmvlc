@@ -8,7 +8,9 @@ type Correction = "data" | "portrait" | "document";
 type ProfileEnv = Pick<Env, "DB"> & {
   AUTH_SECRET?: string;
   COLLABORATOR_ASSET_KEY?: string;
+  COLLABORATOR_IDENTITY_ENABLED?: string;
   COLLABORATOR_PRIVACY_NOTICE_PATH?: string;
+  COLLABORATOR_COMMISSION_KEY?: string;
 };
 
 type Actor = {
@@ -29,6 +31,7 @@ type ProfileRow = {
 const SELF = "/api/collaborator-profile";
 const ADMIN = "/api/admin/collaborator-profiles";
 const FILE_LIMIT = 1_200_000;
+const COMMISSION_NOTICE = "/privacy/commissioni-v1";
 const encoder = new TextEncoder();
 const PRIVATE_HEADERS = {
   "cache-control": "private, no-store, max-age=0",
@@ -48,12 +51,23 @@ export function collaboratorProfilesConfigured(env: ProfileEnv): boolean {
   return Boolean(keyHex(env) && noticePath(env));
 }
 
+export function collaboratorCommissionsConfigured(env: ProfileEnv): boolean {
+  return Boolean(commissionKeyHex(env));
+}
+
+function commissionKeyHex(env: ProfileEnv): string | null {
+  const key = env.COLLABORATOR_COMMISSION_KEY?.trim().toLowerCase() ?? "";
+  return /^[\da-f]{64}$/.test(key) && key !== env.AUTH_SECRET?.trim().toLowerCase()
+    && key !== env.COLLABORATOR_ASSET_KEY?.trim().toLowerCase() ? key : null;
+}
+
 function keyHex(env: ProfileEnv): string | null {
   const key = env.COLLABORATOR_ASSET_KEY?.trim() ?? "";
   return /^[\da-f]{64}$/i.test(key) && key !== env.AUTH_SECRET ? key : null;
 }
 
 function noticePath(env: ProfileEnv): string | null {
+  if (env.COLLABORATOR_IDENTITY_ENABLED !== "1") return null;
   const path = env.COLLABORATOR_PRIVACY_NOTICE_PATH?.trim() ?? "";
   return /^\/privacy\/[a-z\d][a-z\d-]{2,100}\/?$/i.test(path) ? path : null;
 }
@@ -82,6 +96,15 @@ export async function handleCollaboratorProfileApi(request: Request, env: Profil
     if (review && !actor.sessionActor.totp_verified_at) {
       throw new ProfileError(403, "totp_session_required", "Per verificare i profili, esci e accedi di nuovo con il codice dell’autenticatore.");
     }
+    const commissionReview = path.match(/^\/api\/admin\/collaborator-profiles\/([a-z\d_-]{1,128})\/commissions(?:\/(reveal|verify))?$/i);
+    if (path === `${SELF}/commissions` || commissionReview) {
+      const commissionKey = commissionKeyHex(env);
+      if (!commissionKey) throw new ProfileError(404, "commissions_unavailable", "Dati per le commissioni non ancora disponibili.");
+      return await handleCommissionDetails(request, env.DB, commissionKey, actor, commissionReview, audit);
+    }
+    if (path === ADMIN && request.method === "POST" && (collaboratorProfilesConfigured(env) || collaboratorCommissionsConfigured(env))) {
+      return await listProfiles(env.DB, await readJson(request), collaboratorCommissionsConfigured(env));
+    }
     const notice = noticePath(env);
     if (!notice || !keyHex(env)) throw new ProfileError(404, "profiles_unavailable", "Profili collaboratori non ancora disponibili.");
 
@@ -94,7 +117,6 @@ export async function handleCollaboratorProfileApi(request: Request, env: Profil
       if (kind && request.method === "PUT") return await writeAsset(request, env, actor.id, kind, notice, audit);
       if (kind && request.method === "GET") return await readAsset(env, actor.id, kind, audit, true);
     } else {
-      if (path === ADMIN && request.method === "POST") return await listProfiles(env.DB, await readJson(request));
       const match = path.match(/^\/api\/admin\/collaborator-profiles\/([a-z\d_-]{1,128})(?:\/(documents|assets\/(portrait|document|document_back)))?$/i);
       if (match) {
         const [, id, endpoint, kind] = match;
@@ -136,17 +158,170 @@ async function profileResponse(db: D1Database, userId: string, notice: string, o
   }, status);
 }
 
-async function listProfiles(db: D1Database, filters: Record<string, unknown>) {
+async function listProfiles(db: D1Database, filters: Record<string, unknown>, showCommissions: boolean) {
   const page = typeof filters.page === "number" && Number.isSafeInteger(filters.page) ? Math.min(1000, Math.max(1, filters.page)) : 1;
   const query = typeof filters.query === "string" ? filters.query.trim().slice(0, 100) : "";
   const rows = await db.prepare(`SELECT u.id, u.name, u.email, u.role, u.island, u.active, COALESCE(p.status,'draft') AS status,
     EXISTS(SELECT 1 FROM collaborator_profile_assets a WHERE a.user_id = u.id AND a.kind = 'document') AS has_document
     FROM users u LEFT JOIN collaborator_profiles p ON p.user_id = u.id
-    WHERE ((u.active = 1 AND u.role IN ('sales', 'distributor')) OR p.user_id IS NOT NULL)
+    WHERE ((u.active = 1 AND u.role IN ('sales', 'distributor')) OR p.user_id IS NOT NULL
+      ${showCommissions ? "OR EXISTS (SELECT 1 FROM collaborator_commission_details c WHERE c.user_id = u.id)" : ""})
       AND (? = '' OR instr(lower(u.name), lower(?)) > 0 OR instr(lower(u.email), lower(?)) > 0 OR instr(lower(p.full_name), lower(?)) > 0)
     ORDER BY CASE p.status WHEN 'pending' THEN 0 WHEN 'changes_requested' THEN 1 ELSE 2 END, u.name COLLATE NOCASE, u.id
     LIMIT 51 OFFSET ?`).bind(query, query, query, query, (page - 1) * 50).all();
   return json({ users: rows.results.slice(0, 50), hasMore: rows.results.length > 50 });
+}
+
+type CommissionAddress = { street: string; postcode: string; city: string; country: string };
+type CommissionData = { address: CommissionAddress; holder: string; iban: string };
+type CommissionRecord = { revision: string; iv: number[]; ciphertext: number[]; updated_at: string; verified_at: string | null };
+
+async function handleCommissionDetails(request: Request, db: D1Database, key: string, actor: Actor, review: RegExpMatchArray | null, audit: PrepareAudit) {
+  const userId = review?.[1] ?? actor.id;
+  const action = review?.[2];
+  const method = request.method;
+  const row = await db.prepare("SELECT revision, iv, ciphertext, updated_at, verified_at FROM collaborator_commission_details WHERE user_id = ?")
+    .bind(userId).first<CommissionRecord>();
+  if (!row) await findProfile(db, userId, !review);
+
+  if (!action && method === "GET") {
+    if (review && row) await (await audit("collaborator_commissions.viewed", userId, {})).run();
+    return await commissionResponse(key, userId, row);
+  }
+  if (!action && !review && method === "PATCH") {
+    return await saveCommissionDetails(request, db, key, userId, row, audit);
+  }
+  if (review && action === "reveal" && method === "POST") {
+    if (!row || row.revision !== commissionRevision(request)) throw staleCommission();
+    const details = await decodeCommission(key, userId, row);
+    await (await audit("collaborator_commissions.iban_revealed", userId, { revision: row.revision })).run();
+    return json({ iban: details.iban, revision: row.revision });
+  }
+  if (review && action === "verify" && method === "POST") {
+    const revision = commissionRevision(request);
+    const body = await readJson(request);
+    if (body.confirmed !== true) throw new ProfileError(400, "commission_confirmation_required", "Conferma di aver verificato le coordinate su un canale indipendente.");
+    if (!row || row.revision !== revision || row.verified_at) throw staleCommission();
+    await decodeCommission(key, userId, row);
+    const now = new Date().toISOString();
+    const [verified] = await db.batch([
+      db.prepare(`UPDATE collaborator_commission_details SET verified_at = ?, verified_by = ?
+        WHERE user_id = ? AND revision = ? AND verified_at IS NULL
+          AND EXISTS (SELECT 1 FROM audit_events WHERE actor_user_id = ? AND entity_id = ?
+            AND action = 'collaborator_commissions.iban_revealed' AND json_extract(payload_json, '$.revision') = ?)`)
+        .bind(now, actor.id, userId, revision, actor.id, userId, revision),
+      await audit("collaborator_commissions.verified", userId, { revision }, true),
+    ]);
+    if (!verified.meta.changes) throw new ProfileError(409, "commission_review_stale", "Apri l’IBAN attuale e verifica le coordinate prima di confermare.");
+    return await commissionResponse(key, userId, { ...row, verified_at: now });
+  }
+  if (review && !action && method === "DELETE") {
+    const revision = commissionRevision(request);
+    if ((await readJson(request)).confirmed !== true) throw new ProfileError(400, "commission_confirmation_required", "Conferma la cancellazione dei dati per le commissioni.");
+    const [removed] = await db.batch([
+      db.prepare("DELETE FROM collaborator_commission_details WHERE user_id = ? AND revision = ?").bind(userId, revision),
+      await audit("collaborator_commissions.deleted", userId, {}, true),
+    ]);
+    if (!removed.meta.changes) throw staleCommission();
+    return await commissionResponse(key, userId, null);
+  }
+  throw new ProfileError(404, "profile_route_not_found", "Risorsa non trovata.");
+}
+
+async function saveCommissionDetails(request: Request, db: D1Database, key: string, userId: string, row: CommissionRecord | null, audit: PrepareAudit) {
+  if (commissionRevision(request) !== (row?.revision ?? "new")) throw staleCommission();
+  if (request.headers.get("x-profile-notice") !== COMMISSION_NOTICE) throw new ProfileError(400, "commission_notice_required", "Leggi l’informativa sui dati per le commissioni prima di salvare.");
+  const body = await readJson(request);
+  const previous = row ? await decodeCommission(key, userId, row) : null;
+  const rawAddress = body.address;
+  if (!rawAddress || typeof rawAddress !== "object" || Array.isArray(rawAddress)) throw invalidAddress();
+  const values = rawAddress as Record<string, unknown>;
+  const address = {
+    street: commissionText(values.street, 160), postcode: commissionText(values.postcode, 15),
+    city: commissionText(values.city, 90), country: commissionText(values.country, 65),
+  };
+  if (!address.street || !address.postcode || !address.city || !address.country) throw invalidAddress();
+  const holder = commissionText(body.holder, 120);
+  if (!holder) throw new ProfileError(400, "commission_holder_required", "Inserisci l’intestatario del conto.");
+  const reuseIban = (body.iban === undefined || body.iban === "") && previous?.holder === holder;
+  const iban = reuseIban ? previous.iban : normalizeCommissionIban(body.iban);
+  if (!iban) throw new ProfileError(400, "commission_invalid_iban", "Inserisci un IBAN valido. Serve anche se modifichi l’intestatario.");
+  const bankUnchanged = previous?.holder === holder && previous.iban === iban;
+  if (row && bankUnchanged && JSON.stringify(previous.address) === JSON.stringify(address)) return await commissionResponse(key, userId, row);
+
+  const revision = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: commissionAad(userId, revision) },
+    await importCommissionKey(key), encoder.encode(JSON.stringify({ address, holder, iban })));
+  const activeCollaborator = "SELECT id FROM users WHERE id = ? AND active = 1 AND role IN ('sales', 'distributor')";
+  const mutation = row ? db.prepare(`UPDATE collaborator_commission_details
+      SET revision = ?, iv = ?, ciphertext = ?, notice_path = ?, updated_at = ?,
+          verified_at = CASE WHEN ? THEN verified_at ELSE NULL END,
+          verified_by = CASE WHEN ? THEN verified_by ELSE NULL END
+      WHERE user_id = ? AND revision = ? AND EXISTS (${activeCollaborator})`)
+      .bind(revision, iv.buffer, ciphertext, COMMISSION_NOTICE, now, Number(bankUnchanged), Number(bankUnchanged), userId, row.revision, userId)
+    : db.prepare(`INSERT INTO collaborator_commission_details (user_id, revision, iv, ciphertext, notice_path, updated_at)
+        SELECT eligible.id, ?, ?, ?, ?, ? FROM (${activeCollaborator}) AS eligible WHERE 1
+        ON CONFLICT (user_id) DO NOTHING`).bind(revision, iv.buffer, ciphertext, COMMISSION_NOTICE, now, userId);
+  const [changed] = await db.batch([
+    mutation,
+    await audit("collaborator_commissions.updated", userId, { bankChanged: !bankUnchanged }, true),
+  ]);
+  if (!changed.meta.changes) throw staleCommission();
+  const current = await db.prepare("SELECT revision, iv, ciphertext, updated_at, verified_at FROM collaborator_commission_details WHERE user_id = ?")
+    .bind(userId).first<CommissionRecord>();
+  if (!current || current.revision !== revision) throw staleCommission();
+  return await commissionResponse(key, userId, current, row ? 200 : 201);
+}
+
+function invalidAddress() { return new ProfileError(400, "commission_address_required", "Inserisci via e numero, CAP, città e paese di residenza."); }
+function staleCommission() { return new ProfileError(409, "commission_stale", "I dati commissioni sono cambiati. Ricaricali prima di continuare."); }
+
+function commissionRevision(request: Request): string {
+  const revision = request.headers.get("if-match")?.match(/^"(new|[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})"$/)?.[1];
+  if (!revision) throw new ProfileError(428, "commission_revision_required", "Ricarica i dati commissioni prima di continuare.");
+  return revision;
+}
+
+function commissionText(value: unknown, limit: number): string {
+  const text = typeof value === "string" ? value.normalize("NFC").trim().replace(/\s+/gu, " ") : "";
+  return text && text.length <= limit && !/[\p{Cc}\p{Cf}]/u.test(text) ? text : "";
+}
+
+function normalizeCommissionIban(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const canonical = value.trim().replace(/\s+/gu, "");
+  if (!/^[a-z]{2}\d{2}[a-z0-9]{11,30}$/i.test(canonical)) return "";
+  const iban = canonical.toUpperCase();
+  if ((iban.startsWith("ES") && !/^ES\d{22}$/.test(iban)) || (iban.startsWith("IT") && !/^IT\d{2}[A-Z]\d{10}[A-Z\d]{12}$/.test(iban))) return "";
+  let remainder = 0;
+  for (const char of `${iban.slice(4)}${iban.slice(0, 4)}`) {
+    const value = char.charCodeAt(0);
+    remainder = value < 65 ? (remainder * 10 + value - 48) % 97 : (remainder * 100 + value - 55) % 97;
+  }
+  return remainder === 1 ? iban : "";
+}
+
+function importCommissionKey(hex: string) {
+  return crypto.subtle.importKey("raw", Uint8Array.from(hex.match(/../g)!, (byte) => Number.parseInt(byte, 16)), "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+function commissionAad(userId: string, revision: string) { return encoder.encode(`crmvlc:collaborator-commissions:v1:${userId}:${revision}`); }
+
+async function decodeCommission(key: string, userId: string, row: CommissionRecord): Promise<CommissionData> {
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: Uint8Array.from(row.iv), additionalData: commissionAad(userId, row.revision) },
+    await importCommissionKey(key), Uint8Array.from(row.ciphertext));
+  return JSON.parse(new TextDecoder().decode(plain)) as CommissionData;
+}
+
+async function commissionResponse(key: string, userId: string, row: CommissionRecord | null, status = 200) {
+  if (!row) return json({ notice: COMMISSION_NOTICE, details: null }, status);
+  const { address, holder, iban } = await decodeCommission(key, userId, row);
+  return json({ notice: COMMISSION_NOTICE, details: {
+    address, holder, maskedIban: `${iban.slice(0, 2)} •••• ${iban.slice(-4)}`,
+    revision: row.revision, updatedAt: row.updated_at, verifiedAt: row.verified_at,
+  } }, status);
 }
 
 async function saveProfile(request: Request, db: D1Database, userId: string, notice: string, audit: PrepareAudit) {

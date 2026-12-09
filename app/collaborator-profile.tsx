@@ -1,7 +1,8 @@
 "use client";
 
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { type UiLocale, usePlatformLanguage } from "./i18n";
+import { accountProfileCopy } from "./account-profile-form";
 import { CollaboratorCommissions, commissionCopy } from "./collaborator-commissions";
 import { collaboratorReminderCopy, notifyCollaboratorProgress } from "./collaborator-reminder";
 import "./collaborator-profile.css";
@@ -26,6 +27,7 @@ const COPY = {
   it: {
     staff: "Collaboratori", myProfile: "Il mio profilo", review: "Profili collaboratori", sub: "Completa il profilo e scarica il tuo tesserino dopo la verifica.",
     reviewSub: "Verifica i profili Sales e Distributori e gestisci i documenti riservati.", offline: "Per aprire questa sezione serve una connessione a Internet.",
+    reviewSetup: "Sales e Distributori inseriscono i loro dati in «Il mio profilo» accedendo con il proprio account. La Vista Sales e la Vista Distributore non danno accesso ai dati riservati.",
     personal: "Dati personali", account: "Account", name: "Nome e cognome per il tesserino", nameHelp: "Scrivili come sul documento, usando la grafia in caratteri latini.",
     email: "Email", phone: "Telefono", role: "Ruolo", island: "Isola", editAccount: "Modifica email o telefono", save: "Salva i dati", saved: "Dati salvati.",
     files: "Foto e documento", fileIntro: "Carica una foto del viso per il tesserino e un documento d’identità leggibile. Il retro è facoltativo: caricalo solo se serve.",
@@ -50,6 +52,7 @@ const COPY = {
   es: {
     staff: "Colaboradores", myProfile: "Mi perfil", review: "Perfiles de colaboradores", sub: "Completa tu perfil y descarga la credencial después de la verificación.",
     reviewSub: "Verifica los perfiles de comerciales y distribuidores y gestiona los documentos privados.", offline: "Debes tener conexión a Internet para abrir esta sección.",
+    reviewSetup: "Los comerciales y distribuidores introducen sus datos en «Mi perfil» con su propia cuenta. La vista operativa de otro usuario no da acceso a sus datos privados.",
     personal: "Datos personales", account: "Cuenta", name: "Nombre y apellidos de la credencial", nameHelp: "Escríbelos como figuran en el documento, con caracteres latinos.",
     email: "Correo electrónico", phone: "Teléfono", role: "Rol", island: "Isla", editAccount: "Cambiar correo o teléfono", save: "Guardar datos", saved: "Datos guardados.",
     files: "Foto y documento", fileIntro: "Sube una foto de tu cara para la credencial y un documento de identidad legible. Sube el reverso solo si hace falta.",
@@ -74,6 +77,7 @@ const COPY = {
   en: {
     staff: "Collaborators", myProfile: "My profile", review: "Collaborator profiles", sub: "Complete your profile and download the badge after verification.",
     reviewSub: "Review sales and distributor profiles and manage their private documents.", offline: "An internet connection is required to open this section.",
+    reviewSetup: "Sales staff and distributors enter their details in “My profile” using their own account. The operating view of another user does not grant access to private data.",
     personal: "Personal details", account: "Account", name: "Full name for the badge", nameHelp: "Use the spelling in Latin characters shown on your document.",
     email: "Email", phone: "Phone", role: "Role", island: "Island", editAccount: "Change email or phone", save: "Save details", saved: "Details saved.",
     files: "Photo and document", fileIntro: "Upload a clear photo of your face for the badge and a readable ID document. Upload the back only if needed.",
@@ -195,15 +199,23 @@ function useProfileActions(copy: Copy, setDetail: (value: ProfileData) => void) 
   return { busy, notice, failure, run };
 }
 
-export function CollaboratorProfile({ offline, onEditAccount, showIdentity = true, showCommissions = false }: { offline: boolean; onEditAccount: () => void; showIdentity?: boolean; showCommissions?: boolean }) {
+export function CollaboratorProfile({ offline, onEditAccount, accountForm, profileProgress, showIdentity = true, showCommissions = false }: {
+  offline: boolean; onEditAccount: () => void; accountForm: ReactNode; profileProgress: ReactNode; showIdentity?: boolean; showCommissions?: boolean;
+}) {
   const { locale } = usePlatformLanguage();
   const copy = COPY[locale];
+  const accountCopy = accountProfileCopy[locale];
   return <section className="ops-page collaborator-page" data-i18n-lock={locale}>
-    <SectionHeading title={copy.myProfile} subtitle={showIdentity ? copy.sub : showCommissions ? commissionCopy[locale].intro : collaboratorReminderCopy[locale].profileHelp} copy={copy} />
+    <SectionHeading title={copy.myProfile} subtitle={showIdentity ? copy.sub : showCommissions ? commissionCopy[locale].intro : accountCopy.help} copy={copy} />
     {offline ? <div className="data-card collaborator-body">{copy.offline}</div> : <div className="collaborator-stack">
-      {showIdentity ? <SelfProfile copy={copy} locale={locale} onEditAccount={onEditAccount} /> : <button type="button" className="secondary" onClick={onEditAccount}>{copy.editAccount}</button>}
+      {!showIdentity && <article className="data-card">
+        <div className="card-head"><div><h2>{accountCopy.title}</h2>{showCommissions && <p>{accountCopy.help}</p>}</div></div>
+        <div className="collaborator-body">{accountForm}</div>
+      </article>}
+      {showIdentity && <SelfProfile copy={copy} locale={locale} onEditAccount={onEditAccount} />}
       {showCommissions && <CollaboratorCommissions />}
     </div>}
+    {profileProgress}
   </section>;
 }
 
@@ -356,9 +368,18 @@ function AssetPreview({ path, label, copy, onOpened }: { path: string; label: st
 export function CollaboratorReviews({ offline, showIdentity = true, showCommissions = false }: { offline: boolean; showIdentity?: boolean; showCommissions?: boolean }) {
   const { locale } = usePlatformLanguage();
   const copy = COPY[locale];
+  const steps = collaboratorReminderCopy[locale];
+  const configured = showIdentity || showCommissions;
   return <section className="ops-page collaborator-page" data-i18n-lock={locale}>
-    <SectionHeading title={copy.review} subtitle={showIdentity ? copy.reviewSub : commissionCopy[locale].title} copy={copy} />
-    {offline ? <div className="data-card collaborator-body">{copy.offline}</div> : <ReviewDirectory copy={copy} locale={locale} showIdentity={showIdentity} showCommissions={showCommissions} />}
+    <SectionHeading title={copy.review} subtitle={showIdentity ? copy.reviewSub : showCommissions ? commissionCopy[locale].title : copy.reviewSetup} copy={copy} />
+    {offline ? <div className="data-card collaborator-body">{copy.offline}</div> : configured
+      ? <ReviewDirectory copy={copy} locale={locale} showIdentity={showIdentity} showCommissions={showCommissions} />
+      : <article className="data-card collaborator-body">
+        <ul className="collaborator-reminder-steps">
+          {[steps.money, steps.identity].map((step) => <li key={step}><strong>{step}</strong><span className="collaborator-reminder-state">{steps.state.unavailable}</span></li>)}
+        </ul>
+        <p>{steps.unavailableHelp}</p>
+      </article>}
   </section>;
 }
 

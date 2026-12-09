@@ -21,7 +21,7 @@ export const collaboratorReminderCopy = {
     money: "1. Residenza e IBAN", moneyHelp: "Indirizzo di residenza, intestatario e IBAN per il pagamento delle commissioni.",
     identity: "2. Foto e documento d’identità", identityHelp: "Nome e cognome, foto del viso e documento leggibile per ottenere il tesserino.",
     remaining: "Mancano:", unavailableHelp: "Se una sezione non è ancora attiva, attendi l’attivazione. Non inviare IBAN o documenti fuori dal CRM.",
-    privateHelp: "Inserisci dati e documenti solo in questa area riservata.", profileHelp: "Qui trovi i dati da compilare e i documenti da caricare.",
+    privateHelp: "Inserisci dati e documenti solo in questa area riservata.", availableIntro: "Apri Il mio profilo per aggiornare i dati personali e vedere quali sezioni puoi già compilare.",
     item: { name: "nome e cognome", portrait: "foto del viso", document: "documento d’identità" },
     state: { missing: "Da completare", submit: "Da inviare per la verifica", changes_requested: "Da correggere", pending: "In verifica", complete: "Completato", unavailable: "Non ancora attivo", checking: "Verifica in corso…", unknown: "Stato non disponibile", offline: "Connettiti per aggiornare" },
   },
@@ -33,7 +33,7 @@ export const collaboratorReminderCopy = {
     money: "1. Domicilio e IBAN", moneyHelp: "Domicilio, titular de la cuenta e IBAN para el pago de comisiones.",
     identity: "2. Foto y documento de identidad", identityHelp: "Nombre y apellidos, foto de tu cara y documento legible para obtener la credencial.",
     remaining: "Faltan:", unavailableHelp: "Si una sección aún no está activa, espera a que se habilite. No envíes el IBAN ni documentos fuera del CRM.",
-    privateHelp: "Introduce los datos y documentos solo en esta área privada.", profileHelp: "Aquí están los datos que debes completar y los documentos que debes subir.",
+    privateHelp: "Introduce los datos y documentos solo en esta área privada.", availableIntro: "Abre Mi perfil para actualizar tus datos personales y ver qué secciones ya puedes completar.",
     item: { name: "nombre y apellidos", portrait: "foto de tu cara", document: "documento de identidad" },
     state: { missing: "Sin completar", submit: "Pendiente de enviar a verificación", changes_requested: "Requiere corrección", pending: "En verificación", complete: "Completado", unavailable: "Aún no disponible", checking: "Comprobando…", unknown: "Estado no disponible", offline: "Conéctate para actualizar" },
   },
@@ -45,7 +45,7 @@ export const collaboratorReminderCopy = {
     money: "1. Home address and IBAN", moneyHelp: "Home address, account holder and IBAN for commission payments.",
     identity: "2. Photo and identity document", identityHelp: "Full name, a photo of your face and a readable ID document for your badge.",
     remaining: "Still needed:", unavailableHelp: "If a section isn't active yet, wait until it is enabled. Do not send your IBAN or documents outside the CRM.",
-    privateHelp: "Enter your details and documents only in this private area.", profileHelp: "Here are the details to enter and the documents to upload.",
+    privateHelp: "Enter your details and documents only in this private area.", availableIntro: "Open My profile to update your personal details and see which sections are ready to fill in.",
     item: { name: "full name", portrait: "photo of your face", document: "identity document" },
     state: { missing: "Incomplete", submit: "Ready to submit for review", changes_requested: "Correction needed", pending: "Under review", complete: "Complete", unavailable: "Not active yet", checking: "Checking…", unknown: "Status unavailable", offline: "Connect to update" },
   },
@@ -100,7 +100,7 @@ export function CollaboratorReminderCard({ inProfile, offline, identityEnabled, 
   return <aside className={`collaborator-reminder${needed ? " collaborator-reminder--action" : ""}`} aria-labelledby="collaborator-reminder-heading" data-i18n-lock={locale}>
     <div className="collaborator-reminder-head">
       <div><p className="collaborator-reminder-eyebrow">{copy.eyebrow}</p><h2 id="collaborator-reminder-heading">{title}</h2>
-        {!inProfile && <p>{copy.intro}</p>}
+        {!inProfile && <p>{statuses.includes("unavailable") ? copy.availableIntro : copy.intro}</p>}
       </div>
       {!inProfile && <button className="primary" type="button" onClick={onOpen}>{needed ? copy.actionButton : copy.open}</button>}
     </div>

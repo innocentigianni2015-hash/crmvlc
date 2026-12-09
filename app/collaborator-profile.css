@@ -58,6 +58,7 @@
   border-radius: 12px; background: #f1f6fa; color: var(--ink); box-shadow: 0 5px 16px rgba(16, 42, 67, .06);
 }
 .collaborator-reminder--action { border-left-color: #b94b31; background: #fff6ee; }
+.collaborator-page .collaborator-reminder { margin-inline: 0; }
 .collaborator-reminder-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
 .collaborator-reminder-head h2 { margin: 3px 0 6px; font-size: clamp(20px, 2.4vw, 25px); line-height: 1.15; }
 .collaborator-reminder p { margin: 0; font-size: 13px; color: #475f72; line-height: 1.45; }

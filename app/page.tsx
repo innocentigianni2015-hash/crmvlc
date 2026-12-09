@@ -8,6 +8,7 @@ import { HelpAssistantDrawer, HelpBootstrap, HelpPage } from "./help-assistant";
 import { LanguageSelector, localeTag, platformOwnership, UiLocale, usePlatformLanguage } from "./i18n";
 import { CollaboratorProfile, CollaboratorReviews } from "./collaborator-profile";
 import { CollaboratorReminder, collaboratorReminderCopy } from "./collaborator-reminder";
+import { AccountProfileForm, type AccountProfileFields, accountProfileCopy } from "./account-profile-form";
 
 type Role = "super_admin" | "admin" | "sales_manager" | "sales" | "distributor";
 type ActiveModule = "crm" | "operations" | "pricing" | "quotes" | "contracts" | "distribution" | "admin" | "audit" | "podcast" | "help" | "applications" | "my_profile" | "collaborator_reviews";
@@ -391,9 +392,20 @@ export default function Home() {
   const effectiveRole = data.user.role;
   const directProfileSession = !data.demoMode && !data.impersonation && sessionActor.id === data.user.id;
   const canOpenCollaboratorProfile = directProfileSession && (effectiveRole === "sales" || effectiveRole === "distributor");
-  const canReviewCollaborators = directProfileSession && effectiveRole === "super_admin" && (data.collaboratorProfilesEnabled || data.collaboratorCommissionsEnabled);
+  const canOpenCollaboratorReviews = directProfileSession && effectiveRole === "super_admin";
   const reminderCopy = collaboratorReminderCopy[locale];
   function openCollaboratorProfile() { setActive("my_profile"); window.scrollTo(0, 0); }
+  async function saveAccountProfile(fields: AccountProfileFields, closeModal = false) {
+    const result = await api<{ message: string }>("/api/profile", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(fields),
+    });
+    if (closeModal) setProfileModal(false);
+    await refresh();
+    setAccountRevision((value) => value + 1);
+    notify(result.message);
+  }
   const helpData: HelpBootstrap = data.help ?? {
     entries: [], drafts: [], history: [], tickets: [], aiEnabled: false,
     usage: { month_key: "—", spent_micro_usd: 0, reserved_micro_usd: 0, request_count: 0, budget_micro_usd: 25_000_000, updated_at: new Date().toISOString() },
@@ -531,7 +543,7 @@ export default function Home() {
           {data.user.role !== "distributor" && <button className={active === "podcast" ? "active" : ""} onClick={() => setActive("podcast")}><i>11</i> Podcast</button>}
           <button className={active === "help" ? "active" : ""} onClick={() => setActive("help")}><i>12</i> Guida & AI</button>
           {["super_admin", "admin"].includes(data.user.role) && <button className={active === "applications" ? "active" : ""} onClick={() => setActive("applications")}><i>13</i> Candidature</button>}
-          {canReviewCollaborators && <button className={active === "collaborator_reviews" ? "active" : ""} onClick={() => setActive("collaborator_reviews")}><i>14</i> Profili collaboratori</button>}
+          {canOpenCollaboratorReviews && <button className={active === "collaborator_reviews" ? "active" : ""} onClick={() => setActive("collaborator_reviews")}><i>14</i> Profili collaboratori</button>}
         </nav>
         <div className="ops-scope"><span className="live-dot" /><div><strong>{data.demoMode ? "Dati dimostrativi" : "Dati reali"}</strong><small>{data.impersonation ? `Come ${data.user.name}` : data.user.island ?? "Tutte le isole"}</small></div></div>
       </aside>
@@ -544,7 +556,7 @@ export default function Home() {
         {data.impersonation && <div className="impersonation-strip"><div><strong>Modalità operativa · {roleLabels[data.user.role]}</strong><span>Stai lavorando come {data.user.name}. Le modifiche sono reali e l’audit registra anche {sessionActor.name}.</span></div><button onClick={() => void stopImpersonation()}>Torna Super Admin</button></div>}
         {(offlineMode || pendingCount > 0) && <div className={`connectivity-strip ${offlineMode ? "offline" : "pending"}`}><strong>{offlineMode ? "Modalità offline" : "Sincronizzazione"}</strong><span>{offlineMode ? `Dati salvati ${offlineSavedAt ? dateTime(new Date(offlineSavedAt).toISOString()) : "sul dispositivo"} · contratti e amministrazione richiedono la rete.` : `${pendingCount} acquisizion${pendingCount === 1 ? "e in attesa" : "i in attesa"} di invio.`}</span></div>}
         {data.demoMode && <div className="demo-strip"><strong>Modalità demo</strong><span>Usa esclusivamente dati fittizi. Le email OTP non sono attive.</span></div>}
-        {canOpenCollaboratorProfile && <CollaboratorReminder key={sessionActor.id} inProfile={active === "my_profile"} offline={offlineMode} identityEnabled={!!data.collaboratorProfilesEnabled} commissionsEnabled={!!data.collaboratorCommissionsEnabled} onOpen={openCollaboratorProfile} />}
+        {canOpenCollaboratorProfile && active !== "my_profile" && <CollaboratorReminder key={sessionActor.id} inProfile={false} offline={offlineMode} identityEnabled={!!data.collaboratorProfilesEnabled} commissionsEnabled={!!data.collaboratorCommissionsEnabled} onOpen={openCollaboratorProfile} />}
 
         {active === "crm" && <section className="ops-page">
           <PageHeading eyebrow="Operatività commerciale" title="CRM" subtitle="Ogni utente vede soltanto il perimetro autorizzato." action={<button className="primary" onClick={() => setClientModal(true)}>＋ Nuovo cliente</button>} />
@@ -583,8 +595,16 @@ export default function Home() {
         {active === "admin" && ["super_admin", "admin"].includes(data.user.role) && <AdminPanel data={data} refresh={refresh} notify={notify} />}
         {active === "applications" && ["super_admin", "admin"].includes(data.user.role) && <ApplicationsPanel applications={data.salesApplications ?? []} refresh={refresh} notify={notify} />}
         {active === "audit" && data.user.role === "super_admin" && <AuditPanel events={data.audit} emails={data.emailOutbox} refresh={refresh} notify={notify} />}
-        {active === "my_profile" && canOpenCollaboratorProfile && <CollaboratorProfile key={`${data.user.id}:${accountRevision}`} offline={offlineMode} onEditAccount={() => setProfileModal(true)} showIdentity={!!data.collaboratorProfilesEnabled} showCommissions={!!data.collaboratorCommissionsEnabled} />}
-        {active === "collaborator_reviews" && canReviewCollaborators && <CollaboratorReviews key={sessionActor.id} offline={offlineMode} showIdentity={!!data.collaboratorProfilesEnabled} showCommissions={!!data.collaboratorCommissionsEnabled} />}
+        {active === "my_profile" && canOpenCollaboratorProfile && <CollaboratorProfile
+          key={`${data.user.id}:${data.collaboratorProfilesEnabled ? accountRevision : "base"}`}
+          offline={offlineMode}
+          onEditAccount={() => setProfileModal(true)}
+          showIdentity={!!data.collaboratorProfilesEnabled}
+          showCommissions={!!data.collaboratorCommissionsEnabled}
+          accountForm={<AccountProfileForm key={accountRevision} account={data.user} locale={locale} onSave={saveAccountProfile} />}
+          profileProgress={<CollaboratorReminder inProfile offline={offlineMode} identityEnabled={!!data.collaboratorProfilesEnabled} commissionsEnabled={!!data.collaboratorCommissionsEnabled} onOpen={openCollaboratorProfile} />}
+        />}
+        {active === "collaborator_reviews" && canOpenCollaboratorReviews && <CollaboratorReviews key={sessionActor.id} offline={offlineMode} showIdentity={!!data.collaboratorProfilesEnabled} showCommissions={!!data.collaboratorCommissionsEnabled} />}
         {active === "podcast" && data.user.role !== "distributor" && <PodcastCalendar data={data} refresh={refresh} notify={notify} />}
         {active === "help" && <HelpPage user={data.user} help={helpData} offline={offlineMode} refresh={refresh} notify={notify} onNavigate={navigateFromHelp} />}
         <footer className="platform-owner">{platformOwnership(locale)}</footer>
@@ -596,7 +616,7 @@ export default function Home() {
       {superseding && <SupersedeModal contract={superseding} onClose={() => setSuperseding(null)} onSaved={async () => { setSuperseding(null); notify("Contratto annullato e nuova versione creata."); await refresh(); }} />}
       {editingContract && <ContractEditModal contract={editingContract} catalog={data.priceItems} onClose={() => setEditingContract(null)} onSaved={async () => { setEditingContract(null); notify("Contratto aggiornato."); await refresh(); }} />}
       {deliveryModal && <DeliveryModal data={data} delivery={deliveryModal === "new" ? null : deliveryModal} onClose={() => setDeliveryModal(null)} onSaved={async () => { setDeliveryModal(null); notify(deliveryModal === "new" ? "Consegna assegnata." : "Consegna aggiornata."); await refresh(); }} />}
-      {profileModal && <ProfileModal user={data.user} onClose={() => setProfileModal(false)} onSaved={async (message) => { setProfileModal(false); setAccountRevision((value) => value + 1); notify(message); await refresh(); }} />}
+      {profileModal && !data.impersonation && <ProfileModal user={data.user} locale={locale} onClose={() => setProfileModal(false)} onSave={(fields) => saveAccountProfile(fields, true)} />}
       {impersonationModal && <ImpersonationModal role={impersonationModal} users={data.impersonationUsers ?? []} currentUserId={data.impersonation ? data.user.id : null} onClose={() => setImpersonationModal(null)} onStarted={impersonationStarted} />}
       {promotionPopup && <PromotionModal campaign={promotionPopup} onDismiss={(useCampaign) => {
         window.sessionStorage.setItem(`crmvlc:promotion-seen:${promotionPopup.id}`, "1");
@@ -1384,27 +1404,14 @@ function ImpersonationModal({ role, users, currentUserId, onClose, onStarted }: 
   return <Modal title={`Vista ${label}`} subtitle={`Seleziona un ${label} attivo: vedrai i suoi dati e potrai usare tutti i moduli consentiti al ruolo.`} onClose={onClose}><form className="form-grid impersonation-form" onSubmit={submit}><label className="span-2">Utente<select required value={userId} onChange={(event) => setUserId(event.target.value)} disabled={!candidates.length}>{candidates.map((user) => <option key={user.id} value={user.id}>{user.name} · {user.island ?? "Nessuna isola"} · {user.email}</option>)}</select></label>{!candidates.length && <div className="form-error span-2">Non esiste alcun {label} attivo. Crealo prima dalla sezione Utenti.</div>}<div className="impersonation-warning span-2"><strong>Attenzione: non è una simulazione</strong><p>Clienti, preventivi, contratti, consegne e Moduli OS useranno il perimetro reale dell’utente scelto. La sessione dura massimo un’ora.</p></div><label className="confirmation span-2"><input type="checkbox" required /><span><strong>Confermo l’accesso operativo</strong>Ogni modifica sarà registrata nell’audit con il Super Admin e l’utente selezionato.</span></label>{error && <div className="form-error span-2">{error}</div>}<div className="modal-actions span-2"><button type="button" onClick={onClose}>Annulla</button><button className="primary" disabled={busy || !candidates.length}>{busy ? "Accesso…" : `Lavora come ${label}`}</button></div></form></Modal>;
 }
 
-function ProfileModal({ user, onClose, onSaved }: { user: User; onClose: () => void; onSaved: (message: string) => Promise<void> }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setBusy(true);
-    setError("");
-    const values = Object.fromEntries(new FormData(event.currentTarget).entries());
-    try {
-      const result = await api<{ message: string }>("/api/profile", {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(values),
-      });
-      await onSaved(result.message);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Aggiornamento del profilo non riuscito.");
-      setBusy(false);
-    }
-  }
-  return <Modal title="Il mio profilo" subtitle="Telefono immediato; la nuova email richiede conferma dal collegamento ricevuto." onClose={onClose}><form className="form-grid" onSubmit={submit}><label className="span-2">Nome e cognome<input name="name" required maxLength={120} defaultValue={user.name} /></label><label>Email di accesso<input name="email" type="email" required defaultValue={user.email} /></label><label>Telefono<input name="phone" type="tel" inputMode="tel" maxLength={24} defaultValue={user.phone ?? ""} placeholder="+34…" /></label><div className="profile-security span-2"><strong>{roleLabels[user.role]}</strong><span>{user.island ?? "Accesso a tutte le isole"}</span><p>Ruolo e perimetro sono modificabili soltanto da un amministratore autorizzato.</p></div>{error && <div className="form-error span-2">{error}</div>}<div className="modal-actions span-2"><button type="button" onClick={onClose}>Annulla</button><button className="primary" disabled={busy}>{busy ? "Salvataggio…" : "Salva profilo"}</button></div></form></Modal>;
+function ProfileModal({ user, locale, onClose, onSave }: {
+  user: User; locale: UiLocale; onClose: () => void; onSave: (fields: AccountProfileFields) => Promise<void>;
+}) {
+  return <Modal title={collaboratorReminderCopy[locale].nav} subtitle={accountProfileCopy[locale].help} onClose={onClose}>
+    <AccountProfileForm account={user} locale={locale} onSave={onSave} onCancel={onClose}>
+      <div className="profile-security"><strong>{roleLabels[user.role]}</strong><span>{user.island ?? "Accesso a tutte le isole"}</span><p>Ruolo e perimetro sono modificabili soltanto da un amministratore autorizzato.</p></div>
+    </AccountProfileForm>
+  </Modal>;
 }
 
 function UserEditModal({ actor, target, users, onClose, onSaved }: { actor: User; target: User; users: User[]; onClose: () => void; onSaved: () => Promise<void> }) {

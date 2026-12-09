@@ -176,13 +176,30 @@ test("the reminder distinguishes missing identity files, submission, review and 
   assert.equal((await get()).identity, "complete");
 });
 
-test("the dashboard shows residence and ID requirements with a profile button, then hides the reminder when complete", async () => {
-  const src = new URL("../app/collaborator-reminder.tsx", import.meta.url);
+async function loadProfileComponent(file, replace = (value) => value) {
+  const src = new URL(file, import.meta.url);
   const require = createRequire(src);
-  const source = (await readFile(src, "utf8")).replace('import { type UiLocale, usePlatformLanguage } from "./i18n";', 'type UiLocale = "it" | "es" | "en";\nfunction usePlatformLanguage() { return { locale: "it" as const }; }');
+  const source = replace(await readFile(src, "utf8"));
   const { outputText: transpiled } = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
   const code = transpiled.replace(/from "(react(?:\/jsx-runtime)?)"/g, (_match, specifier) => `from "${pathToFileURL(require.resolve(specifier)).href}"`);
-  const { CollaboratorReminderCard } = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
+  return import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
+}
+
+test("the base account form renders editable contact fields without exposing sensitive upload controls", async () => {
+  const { AccountProfileForm } = await loadProfileComponent("../app/account-profile-form.tsx");
+  const html = renderToStaticMarkup(createElement(AccountProfileForm, {
+    account: { name: "Vera Fittizia", email: "collaboratrice@example.test", phone: null }, locale: "it", onSave: async () => {},
+  }));
+  assert.match(html, /name="name"[^>]*value="Vera Fittizia"/);
+  assert.match(html, /type="email"[^>]*name="email"[^>]*value="collaboratrice@example\.test"/);
+  assert.match(html, /type="tel"[^>]*name="phone"/);
+  assert.match(html, /Salva i dati personali/);
+  assert.doesNotMatch(html, /disabled=|type="file"|name="iban"|name="role"/i);
+});
+
+test("the dashboard shows residence and ID requirements with a profile button, then hides the reminder when complete", async () => {
+  const { CollaboratorReminderCard } = await loadProfileComponent("../app/collaborator-reminder.tsx", (value) =>
+    value.replace('import { type UiLocale, usePlatformLanguage } from "./i18n";', 'type UiLocale = "it" | "es" | "en";\nfunction usePlatformLanguage() { return { locale: "it" as const }; }'));
   const render = (options = {}) => renderToStaticMarkup(createElement(CollaboratorReminderCard, {
     inProfile: false, offline: false, identityEnabled: false, commissionsEnabled: false, locale: "it", progress: null, failed: false, onOpen() {}, ...options,
   }));

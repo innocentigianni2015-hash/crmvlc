@@ -9,9 +9,10 @@ import { LanguageSelector, localeTag, platformOwnership, UiLocale, usePlatformLa
 import { CollaboratorProfile, CollaboratorReviews } from "./collaborator-profile";
 import { CollaboratorReminder, collaboratorReminderCopy } from "./collaborator-reminder";
 import { AccountProfileForm, type AccountProfileFields, accountProfileCopy } from "./account-profile-form";
+import { AdminDeliverySummary, adminSummaryLabels } from "./admin-delivery-summary";
 
 type Role = "super_admin" | "admin" | "sales_manager" | "sales" | "distributor";
-type ActiveModule = "crm" | "operations" | "pricing" | "quotes" | "contracts" | "distribution" | "admin" | "audit" | "podcast" | "help" | "applications" | "my_profile" | "collaborator_reviews";
+type ActiveModule = "crm" | "operations" | "pricing" | "quotes" | "contracts" | "distribution" | "admin" | "audit" | "podcast" | "help" | "applications" | "my_profile" | "collaborator_reviews" | "admin_summary";
 type InstallPromptEvent = Event & { prompt(): Promise<void>; userChoice: Promise<{ outcome: "accepted" | "dismissed" }> };
 const BACKGROUND_LOCK_MS = 60 * 60 * 1000;
 const BACKGROUND_AT_KEY = "crmvlc:backgrounded-at";
@@ -176,7 +177,8 @@ export default function Home() {
   const [pendingCount, setPendingCount] = useState(0);
   const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
   const [standalone, setStandalone] = useState(false);
-  const [active, setActive] = useState<ActiveModule>("crm");
+  const [selectedModule, setActive] = useState<ActiveModule | "start">("start");
+  const [adminMenuOpen, setAdminMenuOpen] = useState(false);
   const [operationsInitialTab, setOperationsInitialTab] = useState<"overview" | "distribution">("overview");
   const [notice, setNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const [search, setSearch] = useState("");
@@ -391,6 +393,9 @@ export default function Home() {
   const sessionActor = data.sessionActor ?? data.user;
   const effectiveRole = data.user.role;
   const directProfileSession = !data.demoMode && !data.impersonation && sessionActor.id === data.user.id;
+  const hasAdminSummary = directProfileSession && effectiveRole === "admin";
+  const active = selectedModule === "start" || selectedModule === "admin_summary" && !hasAdminSummary
+    ? (hasAdminSummary ? "admin_summary" : "crm") : selectedModule;
   const canOpenCollaboratorProfile = directProfileSession && (effectiveRole === "sales" || effectiveRole === "distributor");
   const canOpenCollaboratorReviews = directProfileSession && effectiveRole === "super_admin";
   const reminderCopy = collaboratorReminderCopy[locale];
@@ -421,6 +426,7 @@ export default function Home() {
     if (!offlineMode) await api("/api/auth/logout", { method: "POST" });
     window.localStorage.removeItem(BACKGROUND_AT_KEY);
     await clearOfflineSnapshots();
+    if (hasAdminSummary) { setActive("start"); setAdminMenuOpen(false); }
     setData(null);
     setAuthRequired(true);
     setOfflineMode(false);
@@ -468,9 +474,9 @@ export default function Home() {
     try {
       await api("/api/admin/impersonation/stop", { method: "POST" });
       await clearOfflineSnapshots();
-      setActive("crm");
+      setActive(sessionActor.role === "admin" ? "start" : "crm");
       await refresh();
-      notify("Sei tornato alla dashboard Super Admin.");
+      notify(sessionActor.role === "admin" ? "Sei tornato al riepilogo Admin." : "Sei tornato alla dashboard Super Admin.");
     } catch (error) {
       notify(error instanceof Error ? error.message : "Impossibile terminare la modalità operativa.", "error");
     }
@@ -522,28 +528,51 @@ export default function Home() {
     setActive(allowed.has(moduleKey as ActiveModule) ? moduleKey as ActiveModule : "help");
   }
 
+  function openWorkspaceModule(next: ActiveModule, operationsTab?: "overview" | "distribution") {
+    if (operationsTab) setOperationsInitialTab(operationsTab);
+    setActive(next);
+    if (hasAdminSummary) { setAdminMenuOpen(false); window.scrollTo(0, 0); }
+  }
+
+  function openRoleView(role: "sales" | "distributor") {
+    if (hasAdminSummary) setAdminMenuOpen(false);
+    setImpersonationModal(role);
+  }
+
+  const adminNav = adminSummaryLabels[locale];
+  const toolsNavigation = <>
+    {data.user.role !== "distributor" && <button className={active === "crm" ? "active" : ""} onClick={() => openWorkspaceModule("crm")}><i>01</i> CRM</button>}
+    {canOpenCollaboratorProfile && <button className={`collaborator-nav${active === "my_profile" ? " active" : ""}`} aria-current={active === "my_profile" ? "page" : undefined} onClick={openCollaboratorProfile} data-i18n-lock={locale}>
+      <i aria-hidden="true">14</i><span>{reminderCopy.nav}<small>{reminderCopy.navDetail}</small></span>
+    </button>}
+    <button className={active === "operations" ? "active" : ""} onClick={() => openWorkspaceModule("operations", data.user.role === "distributor" ? "distribution" : "overview")}><i>02</i> Moduli OS</button>
+    {data.user.role !== "distributor" && <button className={active === "pricing" ? "active" : ""} onClick={() => openWorkspaceModule("pricing")}><i>03</i> Listino</button>}
+    {data.user.role !== "distributor" && <button className={active === "quotes" ? "active" : ""} onClick={() => openWorkspaceModule("quotes")}><i>04</i> Preventivi</button>}
+    {data.user.role !== "distributor" && <button className={active === "contracts" ? "active" : ""} onClick={() => openWorkspaceModule("contracts")}><i>05</i> Contratti</button>}
+    {!hasAdminSummary && ["super_admin", "admin", "sales_manager", "distributor"].includes(data.user.role) && <button className={active === "distribution" ? "active" : ""} onClick={() => openWorkspaceModule("distribution")}><i>06</i> Consegne</button>}
+    {["super_admin", "admin"].includes(data.user.role) && <button className={active === "admin" ? "active" : ""} onClick={() => openWorkspaceModule("admin")}><i>07</i> Utenti</button>}
+    {data.user.role === "super_admin" && <button className={active === "audit" ? "active" : ""} onClick={() => openWorkspaceModule("audit")}><i>08</i> Audit</button>}
+    {canImpersonate && <button className={data.impersonation && data.user.role === "sales" ? "active impersonation-nav" : "impersonation-nav"} onClick={() => openRoleView("sales")}><i>09</i> Vista Sales</button>}
+    {canImpersonate && <button className={data.impersonation && data.user.role === "distributor" ? "active impersonation-nav" : "impersonation-nav"} onClick={() => openRoleView("distributor")}><i>10</i> Vista Distributore</button>}
+    {data.user.role !== "distributor" && <button className={active === "podcast" ? "active" : ""} onClick={() => openWorkspaceModule("podcast")}><i>11</i> Podcast</button>}
+    <button className={active === "help" ? "active" : ""} onClick={() => openWorkspaceModule("help")}><i>12</i> Guida & AI</button>
+    {["super_admin", "admin"].includes(data.user.role) && <button className={active === "applications" ? "active" : ""} onClick={() => openWorkspaceModule("applications")}><i>13</i> Candidature</button>}
+    {canOpenCollaboratorReviews && <button className={active === "collaborator_reviews" ? "active" : ""} onClick={() => openWorkspaceModule("collaborator_reviews")}><i>14</i> Profili collaboratori</button>}
+  </>;
+
   return (
-    <div className="ops-shell">
+    <div className={hasAdminSummary ? "ops-shell admin-simplified-shell" : "ops-shell"} data-admin-summary={hasAdminSummary ? active === "admin_summary" : undefined}>
       <aside className="ops-sidebar">
-        <button className="ops-brand" onClick={() => setActive(data.user.role === "distributor" ? "operations" : "crm")}><img src={BRAND_LOGO} alt="" /><div><strong>CRMVLC</strong><small>CRM & Contratti</small></div></button>
-        <nav>
-          {data.user.role !== "distributor" && <button className={active === "crm" ? "active" : ""} onClick={() => setActive("crm")}><i>01</i> CRM</button>}
-          {canOpenCollaboratorProfile && <button className={`collaborator-nav${active === "my_profile" ? " active" : ""}`} aria-current={active === "my_profile" ? "page" : undefined} onClick={openCollaboratorProfile} data-i18n-lock={locale}>
-            <i aria-hidden="true">14</i><span>{reminderCopy.nav}<small>{reminderCopy.navDetail}</small></span>
-          </button>}
-          <button className={active === "operations" ? "active" : ""} onClick={() => { setOperationsInitialTab(data.user.role === "distributor" ? "distribution" : "overview"); setActive("operations"); }}><i>02</i> Moduli OS</button>
-          {data.user.role !== "distributor" && <button className={active === "pricing" ? "active" : ""} onClick={() => setActive("pricing")}><i>03</i> Listino</button>}
-          {data.user.role !== "distributor" && <button className={active === "quotes" ? "active" : ""} onClick={() => setActive("quotes")}><i>04</i> Preventivi</button>}
-          {data.user.role !== "distributor" && <button className={active === "contracts" ? "active" : ""} onClick={() => setActive("contracts")}><i>05</i> Contratti</button>}
-          {["super_admin", "admin", "sales_manager", "distributor"].includes(data.user.role) && <button className={active === "distribution" ? "active" : ""} onClick={() => setActive("distribution")}><i>06</i> Consegne</button>}
-          {["super_admin", "admin"].includes(data.user.role) && <button className={active === "admin" ? "active" : ""} onClick={() => setActive("admin")}><i>07</i> Utenti</button>}
-          {data.user.role === "super_admin" && <button className={active === "audit" ? "active" : ""} onClick={() => setActive("audit")}><i>08</i> Audit</button>}
-          {canImpersonate && <button className={data.impersonation && data.user.role === "sales" ? "active impersonation-nav" : "impersonation-nav"} onClick={() => setImpersonationModal("sales")}><i>09</i> Vista Sales</button>}
-          {canImpersonate && <button className={data.impersonation && data.user.role === "distributor" ? "active impersonation-nav" : "impersonation-nav"} onClick={() => setImpersonationModal("distributor")}><i>10</i> Vista Distributore</button>}
-          {data.user.role !== "distributor" && <button className={active === "podcast" ? "active" : ""} onClick={() => setActive("podcast")}><i>11</i> Podcast</button>}
-          <button className={active === "help" ? "active" : ""} onClick={() => setActive("help")}><i>12</i> Guida & AI</button>
-          {["super_admin", "admin"].includes(data.user.role) && <button className={active === "applications" ? "active" : ""} onClick={() => setActive("applications")}><i>13</i> Candidature</button>}
-          {canOpenCollaboratorReviews && <button className={active === "collaborator_reviews" ? "active" : ""} onClick={() => setActive("collaborator_reviews")}><i>14</i> Profili collaboratori</button>}
+        <button className="ops-brand" onClick={() => openWorkspaceModule(hasAdminSummary ? "admin_summary" : data.user.role === "distributor" ? "operations" : "crm")}><img src={BRAND_LOGO} alt="" /><div><strong>CRMVLC</strong><small>CRM & Contratti</small></div></button>
+        <nav className={hasAdminSummary ? "admin-workspace-nav" : undefined}>
+          {hasAdminSummary ? <>
+            <div className="admin-quick-nav" data-i18n-lock={locale}>
+              <button type="button" className={active === "admin_summary" ? "active" : ""} aria-current={active === "admin_summary" ? "page" : undefined} onClick={() => openWorkspaceModule("admin_summary")}>{adminNav.summary}</button>
+              <button type="button" className={active === "distribution" ? "active" : ""} aria-current={active === "distribution" ? "page" : undefined} onClick={() => openWorkspaceModule("distribution")}>{adminNav.deliveries}</button>
+              <button type="button" className={adminMenuOpen || active !== "admin_summary" && active !== "distribution" ? "active" : ""} aria-expanded={adminMenuOpen} aria-controls="admin-workspace-tools" onClick={() => setAdminMenuOpen((open) => !open)}>{adminNav.menu}</button>
+            </div>
+            <div className="admin-extra-nav" id="admin-workspace-tools" hidden={!adminMenuOpen}>{toolsNavigation}</div>
+          </> : toolsNavigation}
         </nav>
         <div className="ops-scope"><span className="live-dot" /><div><strong>{data.demoMode ? "Dati dimostrativi" : "Dati reali"}</strong><small>{data.impersonation ? `Come ${data.user.name}` : data.user.island ?? "Tutte le isole"}</small></div></div>
       </aside>
@@ -557,6 +586,8 @@ export default function Home() {
         {(offlineMode || pendingCount > 0) && <div className={`connectivity-strip ${offlineMode ? "offline" : "pending"}`}><strong>{offlineMode ? "Modalità offline" : "Sincronizzazione"}</strong><span>{offlineMode ? `Dati salvati ${offlineSavedAt ? dateTime(new Date(offlineSavedAt).toISOString()) : "sul dispositivo"} · contratti e amministrazione richiedono la rete.` : `${pendingCount} acquisizion${pendingCount === 1 ? "e in attesa" : "i in attesa"} di invio.`}</span></div>}
         {data.demoMode && <div className="demo-strip"><strong>Modalità demo</strong><span>Usa esclusivamente dati fittizi. Le email OTP non sono attive.</span></div>}
         {canOpenCollaboratorProfile && active !== "my_profile" && <CollaboratorReminder key={sessionActor.id} inProfile={false} offline={offlineMode} identityEnabled={!!data.collaboratorProfilesEnabled} commissionsEnabled={!!data.collaboratorCommissionsEnabled} onOpen={openCollaboratorProfile} />}
+
+        {active === "admin_summary" && hasAdminSummary && <AdminDeliverySummary key={data.user.id} offline={offlineMode} islands={ISLANDS} onManagePoints={() => openWorkspaceModule("operations", "distribution")} />}
 
         {active === "crm" && <section className="ops-page">
           <PageHeading eyebrow="Operatività commerciale" title="CRM" subtitle="Ogni utente vede soltanto il perimetro autorizzato." action={<button className="primary" onClick={() => setClientModal(true)}>＋ Nuovo cliente</button>} />

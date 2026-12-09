@@ -198,7 +198,7 @@ async function confirmTotp(request: Request, env: AuthEnv): Promise<Response> {
   ]);
   const user = await getUserById(env, flow.user_id);
   if (!user) throw new AuthError(401, "invalid_token", "Procedura scaduta.");
-  return issueSession(request, env, user);
+  return issueSession(request, env, user, true);
 }
 
 async function verifyTotpLogin(request: Request, env: AuthEnv): Promise<Response> {
@@ -211,7 +211,7 @@ async function verifyTotpLogin(request: Request, env: AuthEnv): Promise<Response
   const secret = await decryptSecret(env, user.totp_secret_encrypted);
   if (!(await verifyTotp(secret, code))) throw new AuthError(401, "invalid_totp", "Codice dell’autenticatore non valido.");
   await claimFlow(env, flow);
-  return issueSession(request, env, user);
+  return issueSession(request, env, user, true);
 }
 
 async function forgotPassword(request: Request, env: AuthEnv): Promise<Response> {
@@ -259,14 +259,14 @@ async function resetPassword(request: Request, env: AuthEnv): Promise<Response> 
   return authJson({ ok: true, message: "Password impostata. Ora puoi accedere." });
 }
 
-async function issueSession(request: Request, env: AuthEnv, user: PasswordUser): Promise<Response> {
+async function issueSession(request: Request, env: AuthEnv, user: PasswordUser, totpVerified = false): Promise<Response> {
   const token = randomToken(32);
   const sessionId = await sha256(token);
   const hours = Math.min(48, Math.max(1, Number(env.SESSION_HOURS || "12")));
   const now = new Date();
   const expiresAt = new Date(now.getTime() + hours * 3_600_000).toISOString();
-  await env.DB.prepare("INSERT INTO sessions (id, user_id, expires_at, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)")
-    .bind(sessionId, user.id, expiresAt, now.toISOString(), now.toISOString()).run();
+  await env.DB.prepare("INSERT INTO sessions (id, user_id, expires_at, created_at, last_seen_at, totp_verified_at) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(sessionId, user.id, expiresAt, now.toISOString(), now.toISOString(), totpVerified ? now.toISOString() : null).run();
   const response = authJson({ authenticated: true, user: publicUser(user) });
   response.headers.append("Set-Cookie", sessionCookie(token, request, hours * 3600));
   return response;

@@ -3,3 +3,9 @@ ADMIN_NAME=Nome Super Admin
 EMAIL_FROM=contratti@azienda.example
 AUTH_SECRET=generare-una-stringa-casuale-di-almeno-32-byte
 SESSION_HOURS=12
+# Profili collaboratori (facoltativo, disattivato finché entrambi sono assenti).
+# COLLABORATOR_IDENTITY_ENABLED=1
+# COLLABORATOR_ASSET_KEY=<64 caratteri esadecimali casuali, distinto da AUTH_SECRET>
+# COLLABORATOR_PRIVACY_NOTICE_PATH=/privacy/collaboratori-v1
+# Residenza e IBAN (facoltativo, chiave distinta dai segreti qui sopra).
+# COLLABORATOR_COMMISSION_KEY=<64 caratteri esadecimali casuali>

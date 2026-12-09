@@ -1,0 +1,55 @@
+.collaborator-grid { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); align-items: start; gap: 18px; }
+.collaborator-wide { grid-column: 1 / -1; }
+.collaborator-body { padding: 18px 20px; }
+.collaborator-body > p:first-child { margin-top: 0; }
+.collaborator-body > a { display: inline-block; margin-bottom: 12px; color: #1d5278; text-underline-offset: 3px; }
+.collaborator-body p, .collaborator-body small { color: var(--muted); line-height: 1.5; }
+.collaborator-body small { display: block; font-size: 12px; }
+.collaborator-stack { display: grid; gap: 10px; align-items: start; }
+.collaborator-stack > p, .collaborator-stack >:empty { margin: 0; }
+.collaborator-stack > button { justify-self: start; }
+.collaborator-page label { display: grid; gap: 6px; color: var(--ink); font-size: 13px; font-weight: 700; }
+.collaborator-page input:not([type=checkbox]), .collaborator-page select { width: 100%; color: var(--ink); background: white; border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; font-size: 14px; }
+.collaborator-page .secondary { min-height: 36px; border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; background: white; color: var(--ink); font-size: 12px; font-weight: 700; }
+.collaborator-page .secondary:not(:disabled):hover { border-color: #527a99; background: #f0f5f8; }
+.collaborator-page label.collaborator-check { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 12px; font-weight: 500; }
+.collaborator-check input { flex: 0 0 auto; margin: 2px 0 0; width: 16px; height: 16px; accent-color: #235579; }
+.collaborator-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; border-top: 1px solid var(--line); padding-top: 14px; }
+.collaborator-details dt { font-size: 12px; font-weight: 700; color: var(--muted); }
+.collaborator-details dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.collaborator-file { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: #f8fafb; }
+.collaborator-file + small, .collaborator-body > .collaborator-stack + small { margin-top: 12px; }
+.collaborator-upload { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 7px; }
+.collaborator-upload small { grid-column: 1 / -1; }
+.collaborator-preview { display: grid; gap: 7px; justify-items: start; }
+.collaborator-preview img { max-width: 100%; max-height: 70vh; border: 1px solid var(--line); border-radius: 5px; }
+.collaborator-status { display: inline-flex; width: fit-content; padding: 5px 9px; border-radius: 999px; background: #edf1f4; color: #233d54; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.collaborator-status--pending { background: #fff3d4; color: #6a4700; }
+.collaborator-status--approved { color: #135539; background: #e4f5ea; }
+.collaborator-status--changes_requested { color: #882e26; background: #ffebe8; }
+.collaborator-search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.collaborator-search input { flex: 1 1 180px; }
+.collaborator-list-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+.collaborator-list-row > div { overflow-wrap: anywhere; }
+.collaborator-page .collaborator-feedback { margin: 5px 0 0; color: #8d2923; }
+.collaborator-page .collaborator-remove { color: #8d2923; border: 1px solid #deb5b2; background: #fff4f3; border-radius: 8px; padding: 9px 11px; font-weight: 700; }
+
+@media (max-width: 790px) {
+  .collaborator-grid { grid-template-columns: minmax(0, 1fr); }
+  .collaborator-page .card-head { flex-wrap: wrap; }
+}
+@media (max-width: 460px) {
+  .collaborator-list-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .collaborator-list-row > div { grid-column: 1 / -1; }
+  .collaborator-upload { grid-template-columns: minmax(0, 1fr); }
+  .collaborator-upload button { justify-self: start; }
+}
+.commission-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.commission-span { grid-column: 1 / -1; }
+.commission-card .collaborator-details { margin: 0; }
+.commission-iban { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.commission-card form > a { color: #1d5278; width: fit-content; }
+
+@media (max-width: 650px) {
+  .commission-fields { grid-template-columns: minmax(0, 1fr); }
+}

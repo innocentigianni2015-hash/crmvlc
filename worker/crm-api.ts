@@ -37,6 +37,7 @@ import { createImpersonationToken, verifyImpersonationToken } from "./impersonat
 import { canaryDateKey, canaryLocalToIso, oneHourAfter } from "./podcast-scheduling.js";
 import { handleHelpApi, loadHelpBootstrap } from "./help-assistant.js";
 import { collaboratorCommissionsConfigured, collaboratorProfilesConfigured, handleCollaboratorProfileApi } from "./collaborator-profile.js";
+import { handleAdminDeliverySummary } from "./admin-delivery-summary.js";
 
 type RuntimeEnv = Env & {
   AI?: Ai;
@@ -400,6 +401,10 @@ export async function handleCrmApi(
     if (publicOperationsResponse) return publicOperationsResponse;
 
     const user = await requireUser(request, env, ctx);
+
+    if (url.pathname === "/api/admin/delivery-summary") {
+      return await handleAdminDeliverySummary(request, env, user);
+    }
 
     const collaboratorResponse = await handleCollaboratorProfileApi(request, env, user, (action, subjectId, details, afterMutation) => (
       prepareAudit(env, request, user, action, "collaborator_profile", subjectId, details, afterMutation)

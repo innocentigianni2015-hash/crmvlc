@@ -17,6 +17,7 @@ const { handleAdminDeliverySummary } = await import(await workerUrl("admin-deliv
   "./operations-api.js": await workerUrl("operations-api.ts"),
   "./podcast-scheduling.js": await workerUrl("podcast-scheduling.ts"),
 }));
+const { buildAdminDeliveryPreview, fetchAdminReport } = await import(await workerUrl("../app/admin-delivery-preview.ts"));
 const migrationsUrl = new URL("../drizzle/", import.meta.url);
 const migrations = await Promise.all((await readdir(migrationsUrl))
   .filter((name) => name.endsWith(".sql") && !name.startsWith("0021_")).sort()
@@ -85,6 +86,7 @@ test("filters completed deliveries (not bookings) using local dates, and totals 
   assert.equal((await (await req("?page=13")).json()).items.length, 17);
   const today = await (await req("?period=today&island=Tenerife&distributor=a")).json();
   assert.equal(today.total, 3);
+  assert.equal(today.pointsServed, 1);
   assert.equal(today.withoutPhoto, 2);
   assert.deepEqual(today.quantities, [{ unit: "copie", quantity: 5 }, { unit: "scatole", quantity: 1 }]);
   assert.deepEqual(today.items.map(({ id }) => id).sort(), ["midnight", "other-unit", "recent"]);
@@ -92,6 +94,58 @@ test("filters completed deliveries (not bookings) using local dates, and totals 
   assert.equal(today.items.find(({ id }) => id === "other-unit").linkedPoint, 0);
   assert.doesNotMatch(JSON.stringify(today), /non-includere|chiave-fittizia/);
   assert.equal((await (await req("?island=Lanzarote")).json()).total, 1);
+});
+
+test("an exact date and an inclusive range count each linked location once on the local delivery dates", async (t) => {
+  const { req, point, delivery } = fixture(t);
+  point({ id: "store-a", name: "Locale A" });
+  point({ id: "store-b", name: "Locale B" });
+  delivery({ id: "before", at: "2026-07-13T22:59:59.999Z", pointId: "store-b" });
+  delivery({ id: "first", at: "2026-07-13T23:00:00.000Z", pointId: "store-a", scheduled: "2026-07-09" });
+  delivery({ id: "second", at: "2026-07-14T22:59:59.999Z", pointId: "store-a" });
+  delivery({ id: "no-location" });
+  delivery({ id: "next-day", at: "2026-07-14T23:00:00.000Z", pointId: "store-b" });
+  const one = await (await req("?period=custom&from=2026-07-14")).json();
+  assert.equal(one.total, 3);
+  assert.equal(one.pointsServed, 1);
+  assert.deepEqual(one.items.map(({ id }) => id).sort(), ["first", "no-location", "second"]);
+  const range = await (await req("?period=custom&from=2026-07-14&to=2026-07-15&distributor=a&island=Tenerife")).json();
+  assert.equal(range.total, 4);
+  assert.equal(range.pointsServed, 2);
+  assert.equal((await req("?period=custom&from=2026-02-30")).status, 400);
+  assert.equal((await req("?period=custom&from=2026-07-15&to=2026-07-14")).status, 400);
+  assert.equal((await req("?period=custom")).status, 400);
+});
+
+test("the immediate report filters just the preloaded completed deliveries and counts distinct locations", () => {
+  const base = { status: "delivered", distributor_user_id: "a", distributor_name: "Distributore fittizio", island: "Tenerife",
+    quantity: 3, unit: "copias", completed_at: stamp, created_at: stamp, distribution_point_id: "point-a",
+    distribution_point_name: "Punto A", delivery_address: "Via fittizia" };
+  const loaded = [
+    { ...base, id: "before", completed_at: "2026-07-13T22:59:59.999Z", distribution_point_id: "point-b" },
+    { ...base, id: "first", completed_at: "2026-07-13T23:00:00.000Z" },
+    { ...base, id: "repeat" },
+    { ...base, id: "unlinked", distribution_point_id: null },
+    { ...base, id: "other-island", island: "Lanzarote" },
+    { ...base, id: "assigned", status: "assigned" },
+  ];
+  const result = buildAdminDeliveryPreview(loaded, { period: "custom", dates: { from: "2026-07-14", to: "2026-07-14" }, island: "Tenerife", distributor: "a", page: 1 }, [], now);
+  assert.equal(result.total, 3);
+  assert.equal(result.pointsServed, 1);
+  assert.deepEqual(result.quantities, [{ unit: "copie", quantity: 9 }]);
+  assert.deepEqual(result.items.map(({ id }) => id).sort(), ["first", "repeat", "unlinked"]);
+});
+
+test("a report with stalled response data times out, and a normal response returns its actual results", async () => {
+  const controller = new AbortController();
+  const url = "https://synthetic.example.test/report";
+  let fetchSignal;
+  await assert.rejects(fetchAdminReport(url, controller.signal, 12, async (_url, init) => {
+    fetchSignal = init.signal;
+    return { ok: true, json: () => new Promise(() => {}) };
+  }), /admin_summary_timeout/);
+  assert.equal(fetchSignal.aborted, true);
+  assert.deepEqual(await fetchAdminReport(url, controller.signal, 1000, async () => Response.json({ total: 3 })), { total: 3 });
 });
 
 test("map counts match the real public list, keeping missing locations and unpublished records distinct", async (t) => {

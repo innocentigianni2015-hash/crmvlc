@@ -587,7 +587,12 @@ export default function Home() {
         {data.demoMode && <div className="demo-strip"><strong>Modalità demo</strong><span>Usa esclusivamente dati fittizi. Le email OTP non sono attive.</span></div>}
         {canOpenCollaboratorProfile && active !== "my_profile" && <CollaboratorReminder key={sessionActor.id} inProfile={false} offline={offlineMode} identityEnabled={!!data.collaboratorProfilesEnabled} commissionsEnabled={!!data.collaboratorCommissionsEnabled} onOpen={openCollaboratorProfile} />}
 
-        {active === "admin_summary" && hasAdminSummary && <AdminDeliverySummary key={data.user.id} offline={offlineMode} islands={ISLANDS} onManagePoints={() => openWorkspaceModule("operations", "distribution")} />}
+        {active === "admin_summary" && hasAdminSummary && <AdminDeliverySummary key={data.user.id}
+          offline={offlineMode} islands={ISLANDS} loadedDeliveries={data.deliveries}
+          loadedPeople={data.users.filter((user) => user.role === "distributor").map(({ id, name }) => ({ id, name }))}
+          onManagePoints={() => openWorkspaceModule("operations", "distribution")}
+          onOpenDeliveries={() => openWorkspaceModule("distribution")}
+        />}
 
         {active === "crm" && <section className="ops-page">
           <PageHeading eyebrow="Operatività commerciale" title="CRM" subtitle="Ogni utente vede soltanto il perimetro autorizzato." action={<button className="primary" onClick={() => setClientModal(true)}>＋ Nuovo cliente</button>} />

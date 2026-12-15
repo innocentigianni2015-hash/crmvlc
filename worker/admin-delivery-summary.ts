@@ -5,11 +5,13 @@ import { canaryDateKey, canaryLocalToIso } from "./podcast-scheduling.js";
 type SummaryEnv = Parameters<typeof handlePublicOperationsApi>[1];
 type Actor = { id: string; role: string; sessionActor: { id: string; role: string }; impersonation: unknown };
 const PAGE_SIZE = 20;
-const PERIODS = ["all", "today", "week", "month"] as const;
+const PERIODS = ["all", "today", "week", "month", "custom"] as const;
 export type AdminReportPeriod = typeof PERIODS[number];
+export type AdminReportDates = { from: string; to: string };
 
 export type AdminDeliveryReport = {
   total: number;
+  pointsServed: number;
   withoutPhoto: number;
   quantities: { unit: string; quantity: number }[];
   people: { id: string; name: string }[];
@@ -34,16 +36,24 @@ function reply(body: unknown, status = 200) {
   });
 }
 
-function reportBounds(period: AdminReportPeriod, now: Date) {
+function validDate(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value < "1970-01-01" || value >= "9999-12-31") return false;
+  const date = new Date(`${value}T12:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function shiftDate(value: string, days: number) {
+  const date = new Date(`${value}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function reportBounds(period: AdminReportPeriod, now: Date, dates: AdminReportDates | null) {
   if (period === "all") return null;
-  const date = canaryDateKey(now);
-  const day = new Date(`${date}T12:00:00Z`);
-  const lookback = period === "today" ? 0 : period === "week" ? 6 : 29;
-  const from = new Date(day);
-  from.setUTCDate(from.getUTCDate() - lookback);
-  day.setUTCDate(day.getUTCDate() + 1);
-  const first = canaryLocalToIso(from.toISOString().slice(0, 10), "00:00");
-  const last = canaryLocalToIso(day.toISOString().slice(0, 10), "00:00");
+  const to = dates?.to ?? canaryDateKey(now);
+  const from = dates?.from ?? shiftDate(to, period === "week" ? -6 : period === "month" ? -29 : 0);
+  const first = canaryLocalToIso(from, "00:00");
+  const last = canaryLocalToIso(shiftDate(to, 1), "00:00");
   if (!first || !last) throw new Error("admin_delivery_date_bounds");
   return { first, last };
 }
@@ -52,31 +62,33 @@ const DONE_AT = "COALESCE(d.completed_at, d.created_at)";
 const PHOTO = "EXISTS (SELECT 1 FROM photo_audits a WHERE a.delivery_id = d.id)";
 const UNIT = "CASE WHEN TRIM(LOWER(d.unit)) IN ('copia', 'copie', 'copias', 'copy', 'copies', 'ejemplar', 'ejemplares') THEN 'copie' ELSE COALESCE(NULLIF(TRIM(LOWER(d.unit)), ''), 'unità') END";
 
-async function deliveriesReport(env: SummaryEnv, period: AdminReportPeriod, island: string, distributor: string, page: number, now: Date): Promise<AdminDeliveryReport> {
+async function deliveriesReport(env: SummaryEnv, period: AdminReportPeriod, dates: AdminReportDates | null, island: string, distributor: string, page: number, now: Date): Promise<AdminDeliveryReport> {
   const conditions = ["d.status = 'delivered'"];
   const values: string[] = [];
-  const bounds = reportBounds(period, now);
+  const bounds = reportBounds(period, now, dates);
   if (bounds) {
     conditions.push(`${DONE_AT} >= ? AND ${DONE_AT} < ?`);
     values.push(bounds.first, bounds.last);
   }
   if (island) { conditions.push("d.island = ?"); values.push(island); }
   if (distributor) { conditions.push("d.distributor_user_id = ?"); values.push(distributor); }
-  const source = `FROM deliveries d JOIN users u ON u.id = d.distributor_user_id WHERE ${conditions.join(" AND ")}`;
+  const joined = "FROM deliveries d JOIN users u ON u.id = d.distributor_user_id";
+  const where = `WHERE ${conditions.join(" AND ")}`;
   const [totals, units, rows, people] = await env.DB.batch([
-    env.DB.prepare(`SELECT COUNT(*) AS total, COALESCE(SUM(NOT ${PHOTO}), 0) AS withoutPhoto ${source}`).bind(...values),
-    env.DB.prepare(`SELECT ${UNIT} AS unit, SUM(d.quantity) AS quantity ${source} GROUP BY ${UNIT} ORDER BY SUM(d.quantity) DESC, unit`).bind(...values),
+    env.DB.prepare(`SELECT COUNT(*) AS total, COUNT(DISTINCT p.id) AS pointsServed, COALESCE(SUM(NOT ${PHOTO}), 0) AS withoutPhoto
+      ${joined} LEFT JOIN distribution_points p ON p.id = d.distribution_point_id ${where}`).bind(...values),
+    env.DB.prepare(`SELECT ${UNIT} AS unit, SUM(d.quantity) AS quantity ${joined} ${where} GROUP BY ${UNIT} ORDER BY SUM(d.quantity) DESC, unit`).bind(...values),
     env.DB.prepare(`SELECT d.id, d.island, COALESCE(NULLIF(p.name, ''), c.company_name, '') AS name,
       COALESCE(NULLIF(d.delivery_address, ''), p.address) AS address, u.name AS distributor, d.quantity, ${UNIT} AS unit,
       ${DONE_AT} AS deliveredAt, ${PHOTO} AS hasPhoto, (p.id IS NOT NULL) AS linkedPoint
       FROM deliveries d JOIN users u ON u.id = d.distributor_user_id
       LEFT JOIN distribution_points p ON p.id = d.distribution_point_id LEFT JOIN clients c ON c.id = d.client_id
-      WHERE ${conditions.join(" AND ")} ORDER BY ${DONE_AT} DESC, d.id DESC LIMIT ? OFFSET ?`).bind(...values, PAGE_SIZE, (page - 1) * PAGE_SIZE),
+      ${where} ORDER BY ${DONE_AT} DESC, d.id DESC LIMIT ? OFFSET ?`).bind(...values, PAGE_SIZE, (page - 1) * PAGE_SIZE),
     env.DB.prepare(`SELECT u.id, u.name FROM users u WHERE u.role = 'distributor'
       OR EXISTS (SELECT 1 FROM deliveries d WHERE d.status = 'delivered' AND d.distributor_user_id = u.id)
       ORDER BY u.name COLLATE NOCASE, u.id`),
   ]);
-  const aggregate = totals.results[0] as { total: number; withoutPhoto: number };
+  const aggregate = totals.results[0] as Pick<AdminDeliveryReport, "total" | "pointsServed" | "withoutPhoto">;
   return {
     ...aggregate, quantities: units.results as AdminDeliveryReport["quantities"], items: rows.results as AdminDeliveryReport["items"],
     people: people.results as AdminDeliveryReport["people"], islands: ISLANDS,
@@ -127,13 +139,16 @@ export async function handleAdminDeliverySummary(request: Request, env: SummaryE
   const island = params.get("island") ?? "";
   const distributor = params.get("distributor") ?? "";
   const period = params.get("period") ?? "all";
+  const from = params.get("from") ?? "";
+  const to = params.get("to") || from;
   const page = Number(params.get("page") ?? 1);
   if ((view !== "deliveries" && view !== "map") || (island && !isIsland(island)) || distributor.length > 100
-    || !PERIODS.includes(period as AdminReportPeriod) || !Number.isInteger(page) || page < 1 || page > 100_000) {
+    || !PERIODS.includes(period as AdminReportPeriod) || !Number.isInteger(page) || page < 1 || page > 100_000
+    || (period === "custom" && (view !== "deliveries" || !validDate(from) || !validDate(to) || to < from))) {
     return reply({ error: "invalid_admin_report_filter" }, 400);
   }
   const report = view === "deliveries"
-    ? await deliveriesReport(env, period as AdminReportPeriod, island, distributor, page, now)
+    ? await deliveriesReport(env, period as AdminReportPeriod, period === "custom" ? { from, to } : null, island, distributor, page, now)
     : await mapReport(request, env, island, params.get("pending") === "1", page);
   return reply({ ...report, pageSize: PAGE_SIZE });
 }

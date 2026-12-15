@@ -12,11 +12,15 @@
 .admin-summary-tabs button[aria-pressed=true] { border-color: #163b55; background: #163b55; color: white; }
 .admin-summary-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
 .admin-summary-filters-map { grid-template-columns: minmax(0, min(100%, 290px)); }
-.admin-summary-filters label { display: grid; gap: 4px; min-width: 0; color: #304c61; font-size: 12px; font-weight: 750; }
-.admin-summary-filters select {
+.admin-summary-filters label, .admin-summary-date-filter label { display: grid; gap: 4px; min-width: 0; color: #304c61; font-size: 12px; font-weight: 750; }
+.admin-summary-filters select, .admin-summary-date-filter input {
   width: 100%; min-width: 0; min-height: 44px; padding: 7px 25px 7px 8px; border: 1px solid #b9c9d5;
   border-radius: 8px; background-color: white; color: var(--ink); font-size: 16px; text-overflow: ellipsis;
 }
+.admin-summary-date-filter { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) auto; align-items: end; gap: 8px; padding: 10px; margin-bottom: 12px; border: 1px solid #d5e0e8; border-radius: 9px; background: white; }
+.admin-summary-date-filter p { grid-column: 1 / -1; margin: 0; color: #38536a; font-size: 13px; }
+.admin-summary-date-filter [type=submit] { background: #163b55; border-color: #163b55; color: white; }
+.admin-summary-context { margin: 0 0 10px; color: #38536a; font-size: 13px; line-height: 1.4; }
 .admin-summary-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 14px; }
 .admin-summary-metric { display: grid; align-content: start; gap: 5px; padding: 12px 10px; border: 1px solid #cad7e0; border-radius: 10px; background: #f0f6fa; }
 .admin-summary-metric span { color: #38536a; font-size: 12px; line-height: 1.2; }
@@ -53,6 +57,8 @@
   .admin-summary-heading p { max-width: 35ch; font-size: 13px; }
   .admin-summary-filters:not(.admin-summary-filters-map) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .admin-summary-period { grid-column: 1 / -1; }
+  .admin-summary-date-filter { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .admin-summary-date-filter [type=submit] { grid-column: 1 / -1; }
   .admin-summary-metric { padding: 10px 7px; }
   .ops-sidebar nav.admin-workspace-nav { display: flex; flex-direction: column; overflow: visible; }
   .ops-sidebar nav.admin-workspace-nav .admin-quick-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; }
@@ -64,4 +70,8 @@
   .ops-sidebar nav.admin-workspace-nav .admin-extra-nav button { flex-direction: row; justify-content: flex-start; text-align: left; }
   .admin-simplified-shell[data-admin-summary=true] .ops-topbar .whatsapp-button,
   .admin-simplified-shell[data-admin-summary=true] .ops-topbar .install-button { display: none; }
+}
+
+@media (max-width: 400px) {
+  .admin-summary-date-filter { grid-template-columns: minmax(0, 1fr); }
 }
